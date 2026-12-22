@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -15,14 +16,14 @@ import (
 	"github.com/google/uuid"
 )
 
-// obey does what a command says: "fail" fails, "flaky" does so once, and
+// obey does what a command, or the variable DO, says: "fail" fails, "flaky" does so once, and
 // everything else completes and says so in its output "did".
 func obey(_ context.Context, task *grpcapi.TaskRequest) (string, map[string]string, error) {
-	switch {
-	case task.Data == "fail", task.Data == "flaky" && task.Attempt == 1:
+	do := cmp.Or(task.Env["DO"], task.Data)
+	if do == "fail" || do == "flaky" && task.Attempt == 1 {
 		return "", nil, errors.New("exit status 1")
 	}
-	return "", map[string]string{"did": task.Data}, nil
+	return "", map[string]string{"did": do}, nil
 }
 
 type fixture struct {
@@ -183,6 +184,41 @@ func TestRunAsItWas(t *testing.T) {
 			t.Errorf("at the end %s was %+v, but it is %+v", s.Name, s, now)
 		}
 	}
+}
+
+func TestItemsAsTheyWere(t *testing.T) {
+	f := start(t)
+	wf := f.run(`
+name: list
+defaults: {retries: 0}
+steps:
+  - {name: each, run: $DO, env: {DO: "${{ item }}"}, for_each: [ok, fail, fine], max_parallel: 1, max_failures: 1, compensate: undo}
+  - {name: last, run: fail, depends_on: [each]}
+`, nil)
+	h, err := f.WorkflowHistory(f.ctx, wf.ID)
+	f.must(err)
+	statuses := func(seq int64) string {
+		t.Helper()
+		items, err := f.StepItemsAt(f.ctx, wf.ID, "each", seq)
+		f.must(err)
+		var out []string
+		for _, it := range items {
+			out = append(out, it.Status+" "+it.Outputs["did"]+it.Error)
+		}
+		return strings.Join(out, ", ")
+	}
+	if got := statuses(h.Entries[0].Seq); got != "" {
+		t.Errorf("at the start: %s", got)
+	}
+	failed := find(t, h, "item.failed", "each").Seq
+	if got := statuses(failed); got != "COMPLETED ok, FAILED exit status 1, PENDING " && got != "COMPLETED ok, FAILED exit status 1, RUNNING " {
+		t.Errorf("when one had failed: %s", got)
+	}
+	if got := statuses(h.Entries[len(h.Entries)-1].Seq); got != "COMPENSATED ok, FAILED exit status 1, COMPENSATED fine" {
+		t.Errorf("in the end: %s", got)
+	}
+	_, err = f.StepItemsAt(f.ctx, wf.ID, "each", 999999)
+	f.refused(err, http.StatusNotFound, "no entry")
 }
 
 func TestHistoryRefusals(t *testing.T) {

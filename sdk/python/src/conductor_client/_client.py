@@ -461,9 +461,11 @@ class Runs:
                 raise error
             time.sleep(min(failures * 0.25, 2.0))
 
-    def items(self, run_id: str, step: str) -> List[Item]:
-        """The items of a step with for_each, in order."""
-        response = self._client._send("GET", _wire.path("workflows", run_id, "steps", step, "items"))
+    def items(self, run_id: str, step: str, *, at: int | None = None) -> List[Item]:
+        """The items of a step with for_each, in order, as they are or, like
+        with ``get``, as they were."""
+        path = _wire.path("workflows", run_id, "steps", step, "items")
+        response = self._client._send("GET", path, params={"at": at})
         return decode(List[Item], response.json())
 
     def approvals(self) -> List[Approval]:

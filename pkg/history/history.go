@@ -131,6 +131,16 @@ func (i *Item) Error() string {
 	return ""
 }
 
+// HasResult reports whether the step or item had completed, and so had its
+// outputs, even if it was undone since.
+func (i *Item) HasResult() bool {
+	switch i.Status {
+	case "COMPLETED", "COMPENSATING", "COMPENSATED", "COMPENSATION_FAILED":
+		return true
+	}
+	return false
+}
+
 // TaskStatus is how the work of the step goes: the status of its task or
 // agent, or the decision it waited for. It is empty until there is one.
 func (s *Step) TaskStatus() string {

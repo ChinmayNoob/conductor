@@ -560,6 +560,14 @@ func (c *Client) StepItems(ctx context.Context, workflowID, step string) ([]Step
 	return items, err
 }
 
+// StepItemsAt lists the items of a for_each step as they were right after an
+// entry of the run's history.
+func (c *Client) StepItemsAt(ctx context.Context, workflowID, step string, seq int64) ([]StepItem, error) {
+	var items []StepItem
+	_, err := c.do(ctx, http.MethodGet, "/v1/workflows/"+url.PathEscape(workflowID)+"/steps/"+url.PathEscape(step)+"/items?at="+strconv.FormatInt(seq, 10), nil, &items)
+	return items, err
+}
+
 // Step returns the step with this name, or nil.
 func (w *Workflow) Step(name string) *WorkflowStep {
 	for i := range w.Steps {

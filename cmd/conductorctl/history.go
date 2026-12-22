@@ -93,6 +93,27 @@ func sinceStart(d time.Duration) string {
 	return "+" + d.Round(time.Second).String()
 }
 
+// moment is the value of a flag that names an entry of a run's history: 12,
+// or #12 as the timeline has it.
+type moment struct{ seq int64 }
+
+func (m *moment) String() string { return "" }
+
+func (m *moment) Set(s string) error {
+	seq, err := strconv.ParseInt(strings.TrimPrefix(s, "#"), 10, 64)
+	if err != nil || seq < 1 {
+		return errors.New("it must be the number of an entry, from: conductorctl workflow history <id>")
+	}
+	m.seq = seq
+	return nil
+}
+
+func momentFlag(fs *flag.FlagSet) *moment {
+	m := &moment{}
+	fs.Var(m, "at", "as of this `entry` of the run's history")
+	return m
+}
+
 // workflowGet shows a run as it is, or as it was.
 func (a *cli) workflowGet(ctx context.Context, args []string) error {
 	pos, rest, err := positional(args, 1, "workflow get <id> [-at N]")
@@ -100,16 +121,12 @@ func (a *cli) workflowGet(ctx context.Context, args []string) error {
 		return err
 	}
 	fs := flag.NewFlagSet("workflow get", flag.ExitOnError)
-	at := fs.String("at", "", "as of this entry of its history")
+	at := momentFlag(fs)
 	_ = fs.Parse(rest)
-	if *at == "" {
+	if at.seq == 0 {
 		return a.printWorkflow(a.c.GetWorkflow(ctx, pos[0]))
 	}
-	seq, err := strconv.ParseInt(strings.TrimPrefix(*at, "#"), 10, 64)
-	if err != nil {
-		return errors.New("-at must be the number of an entry, from: conductorctl workflow history <id>")
-	}
-	wf, err := a.c.GetWorkflowAt(ctx, pos[0], seq)
+	wf, err := a.c.GetWorkflowAt(ctx, pos[0], at.seq)
 	if err != nil {
 		return err
 	}

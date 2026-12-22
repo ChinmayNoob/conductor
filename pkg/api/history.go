@@ -127,13 +127,8 @@ func (s *Server) handleGetWorkflowAt(w http.ResponseWriter, r *http.Request) {
 	if wf == nil {
 		return
 	}
-	entries, err := s.db.HistoryUntil(r.Context(), wf.ID, seq)
-	if err != nil {
-		s.internalError(w, "Failed to read history", err)
-		return
-	}
-	if len(entries) == 0 || entries[len(entries)-1].Seq != seq {
-		s.noSuchMoment(w, r, wf.ID)
+	then := s.replayUntil(w, r, wf.ID, seq)
+	if then == nil {
 		return
 	}
 	steps, err := s.db.GetStepStates(r.Context(), wf.ID)
@@ -141,7 +136,22 @@ func (s *Server) handleGetWorkflowAt(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "Failed to get workflow steps", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, workflowAt(wf, steps, history.Replay(entries)))
+	writeJSON(w, http.StatusOK, workflowAt(wf, steps, then))
+}
+
+// replayUntil returns a run as it was right after an entry of its history,
+// or answers that there is no such entry.
+func (s *Server) replayUntil(w http.ResponseWriter, r *http.Request, id uuid.UUID, seq int64) *history.Run {
+	entries, err := s.db.HistoryUntil(r.Context(), id, seq)
+	if err != nil {
+		s.internalError(w, "Failed to read history", err)
+		return nil
+	}
+	if len(entries) == 0 || entries[len(entries)-1].Seq != seq {
+		s.noSuchMoment(w, r, id)
+		return nil
+	}
+	return history.Replay(entries)
 }
 
 func (s *Server) noSuchMoment(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
@@ -180,8 +190,7 @@ func stepAt(now *stepJSON, then *history.Step) stepJSON {
 	out.Status, out.TaskStatus, out.Error = db.StepStatus(then.Status), then.TaskStatus(), then.Error()
 	out.StartedAt, out.EndedAt, out.InheritedFrom = then.StartedAt, then.EndedAt, then.InheritedFrom
 	out.Items = then.ItemCounts()
-	switch then.Status {
-	case "COMPLETED", "COMPENSATING", "COMPENSATED", "COMPENSATION_FAILED":
+	if then.HasResult() {
 		out.Outputs = now.Outputs
 	}
 	if t := then.Task; t != nil {
@@ -200,6 +209,33 @@ func stepAt(now *stepJSON, then *history.Step) stepJSON {
 	}
 	if a := then.Agent; a != nil {
 		out.AgentRunID, out.Agent = &a.ID, &agentStateJSON{Turn: a.Turn, Phase: a.Phase, ToolCalls: a.ToolCalls}
+	}
+	return out
+}
+
+// itemsAt is the items of a step as they were. Before the step had any, there
+// are none.
+func itemsAt(now []itemJSON, then *history.Step) []itemJSON {
+	if then == nil || len(then.Items) == 0 {
+		return []itemJSON{}
+	}
+	out := make([]itemJSON, 0, len(now))
+	for _, it := range now[:min(len(now), len(then.Items))] {
+		was := &then.Items[it.Index]
+		past := itemJSON{Index: it.Index, Value: it.Value, Status: db.StepStatus(was.Status), Error: was.Error()}
+		if was.HasResult() {
+			past.Outputs = it.Outputs
+		}
+		if t := was.Task; t != nil {
+			past.TaskID, past.TaskStatus = &t.ID, t.Status
+		}
+		if c := was.Compensation; c != nil {
+			past.CompensationTaskID, past.CompensationTaskStatus = &c.ID, c.Status
+		}
+		if a := was.Agent; a != nil {
+			past.AgentRunID, past.TaskStatus = &a.ID, a.Status
+		}
+		out = append(out, past)
 	}
 	return out
 }

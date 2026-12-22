@@ -464,9 +464,11 @@ class AsyncRuns:
                 raise error
             await asyncio.sleep(min(failures * 0.25, 2.0))
 
-    async def items(self, run_id: str, step: str) -> List[Item]:
-        """The items of a step with for_each, in order."""
-        response = await self._client._send("GET", _wire.path("workflows", run_id, "steps", step, "items"))
+    async def items(self, run_id: str, step: str, *, at: int | None = None) -> List[Item]:
+        """The items of a step with for_each, in order, as they are or, like
+        with ``get``, as they were."""
+        path = _wire.path("workflows", run_id, "steps", step, "items")
+        response = await self._client._send("GET", path, params={"at": at})
         return decode(List[Item], response.json())
 
     async def approvals(self) -> List[Approval]:

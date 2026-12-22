@@ -318,21 +318,19 @@ type itemJSON struct {
 }
 
 func (s *Server) handleListItems(w http.ResponseWriter, r *http.Request) {
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid workflow ID")
+	seq := int64(0)
+	if at := r.URL.Query().Get("at"); at != "" {
+		var err error
+		if seq, err = strconv.ParseInt(at, 10, 64); err != nil || seq < 1 {
+			writeError(w, http.StatusBadRequest, "at must be the seq of an entry of the run's history")
+			return
+		}
+	}
+	wf := s.requireWorkflow(w, r)
+	if wf == nil {
 		return
 	}
-	wf, err := s.db.GetWorkflow(r.Context(), id)
-	if err != nil {
-		s.internalError(w, "Failed to get workflow", err)
-		return
-	}
-	if wf == nil || wf.Namespace != namespace(r) {
-		writeError(w, http.StatusNotFound, "workflow not found")
-		return
-	}
-	steps, err := s.db.GetWorkflowSteps(r.Context(), id)
+	steps, err := s.db.GetWorkflowSteps(r.Context(), wf.ID)
 	if err != nil {
 		s.internalError(w, "Failed to get workflow steps", err)
 		return
@@ -352,6 +350,13 @@ func (s *Server) handleListItems(w http.ResponseWriter, r *http.Request) {
 		out[i] = itemJSON{Index: it.Index, Value: it.Value, Status: db.StepStatus(it.Status), TaskID: it.TaskID, TaskStatus: it.TaskStatus,
 			Error: it.Error, Outputs: it.Outputs, CompensationTaskID: it.CompensationTaskID,
 			CompensationTaskStatus: it.CompensationStatus, AgentRunID: it.AgentRunID}
+	}
+	if seq > 0 {
+		then := s.replayUntil(w, r, wf.ID, seq)
+		if then == nil {
+			return
+		}
+		out = itemsAt(out, then.Steps[steps[at].Name])
 	}
 	writeJSON(w, http.StatusOK, out)
 }

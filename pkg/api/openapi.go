@@ -157,6 +157,7 @@ var operations = map[string]operation{
 		body: forkRequest{}, responses: map[int]any{201: workflowJSON{}, 200: workflowJSON{}}, errors: []int{404, 409, 503}},
 	"GET /v1/workflows/{id}/steps/{step}/items": {id: "listStepItems", tag: "Workflow runs", summary: "The items of a step with for_each, in order",
 		description: "Empty until the step starts, and for other steps.",
+		query:       []parameter{{"at", "Show them as they were right after the entry of the run's history with this seq.", object{"type": "integer", "format": "int64", "minimum": 1}}},
 		responses:   map[int]any{200: []itemJSON{}}, errors: []int{404}},
 	"POST /v1/workflows/{id}/cancel": {id: "cancelWorkflow", tag: "Workflow runs", summary: "Cancel a run and undo its completed steps",
 		responses: map[int]any{202: workflowJSON{}}, errors: []int{404, 409, 503}},

@@ -220,7 +220,7 @@ CALLS: dict[str, Callable[[Any], object]] = {
     "listWorkflows": lambda c: c.runs.list(workflow="w", status="FAILED", limit=1),
     "cancelWorkflow": lambda c: c.runs.cancel("x"),
     "watchWorkflow": lambda c: next(c.runs.follow("x")),
-    "listStepItems": lambda c: c.runs.items("x", "x"),
+    "listStepItems": lambda c: c.runs.items("x", "x", at=1),
     "listApprovals": lambda c: c.runs.approvals(),
     "approveStep": lambda c: c.runs.approve("x", "x", "c"),
     "rejectStep": lambda c: c.runs.reject("x", "x", "c"),

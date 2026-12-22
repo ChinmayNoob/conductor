@@ -8247,6 +8247,16 @@
             }
           },
           {
+            "description": "Show them as they were right after the entry of the run's history with this seq.",
+            "in": "query",
+            "name": "at",
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
             "$ref": "#/components/parameters/ActInNamespace"
           }
         ],

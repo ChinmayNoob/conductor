@@ -67,6 +67,7 @@ services:
     command: ["coordinator"]
     environment:
       <<: *db-env
+      CONDUCTOR_RETENTION: ${CONDUCTOR_RETENTION:-0}
     depends_on:
       postgres:
         condition: service_healthy

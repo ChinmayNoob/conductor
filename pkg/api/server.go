@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/ChinmayNoob/conductor/pkg/ai"
@@ -33,6 +34,9 @@ type Server struct {
 	maxRequestBytes int64
 	log             *slog.Logger
 	assistant       *ai.Assistant
+
+	openAPIOnce sync.Once // builds openAPI
+	openAPI     []byte
 }
 
 func NewServer(database *db.DB, coordinator grpcapi.CoordinatorServiceClient, maxRequestBytes int64) *Server {
@@ -44,73 +48,100 @@ func NewServer(database *db.DB, coordinator grpcapi.CoordinatorServiceClient, ma
 	}
 }
 
+// access is which API keys may call a route.
+type access int
+
+const (
+	public access = iota // no key needed
+	anyKey
+	admin
+)
+
+type route struct {
+	pattern string
+	access  access
+	handler http.HandlerFunc
+}
+
+// routes lists the API. Each needs an entry in operations (openapi.go),
+// which describes it in the OpenAPI document; a test checks that.
+func (s *Server) routes() []route {
+	return []route{
+		{"GET /health", public, s.handleHealth},
+		{"GET /openapi.json", public, s.handleOpenAPI},
+
+		{"POST /v1/tasks", anyKey, s.handleCreateTask},
+		{"GET /v1/tasks", anyKey, s.handleListTasks},
+		{"GET /v1/tasks/{id}", anyKey, s.handleGetTask},
+		{"POST /v1/tasks/{id}/cancel", anyKey, s.handleCancelTask},
+		{"POST /v1/tasks/{id}/requeue", anyKey, s.handleRequeueTask},
+		{"GET /v1/tasks/{id}/attempts", anyKey, s.handleTaskAttempts},
+		{"GET /v1/tasks/{id}/explanation", anyKey, s.handleGetExplanation},
+		{"POST /v1/tasks/{id}/explain", anyKey, s.handleExplainTask},
+		{"POST /v1/ai/workflow", anyKey, s.handleAIWorkflow},
+		{"POST /v1/ai/ask", anyKey, s.handleAIAsk},
+		{"GET /v1/tasks/{id}/logs", anyKey, s.handleTaskLogs},
+		{"GET /v1/dead-letter", anyKey, s.handleDeadLetter},
+		{"GET /v1/stats", anyKey, s.handleStats},
+		{"GET /v1/stats/timeline", anyKey, s.handleTimeline},
+
+		{"PUT /v1/workflow-definitions", anyKey, s.handleSaveDefinition},
+		{"POST /v1/workflow-definitions", anyKey, s.handleSaveDefinition},
+		{"GET /v1/workflow-definitions", anyKey, s.handleListDefinitions},
+		{"GET /v1/workflow-definitions/{name}", anyKey, s.handleGetDefinition},
+
+		{"POST /v1/workflows", anyKey, s.handleCreateWorkflow},
+		{"GET /v1/workflows", anyKey, s.handleListWorkflows},
+		{"GET /v1/workflows/{id}", anyKey, s.handleGetWorkflow},
+		{"POST /v1/workflows/{id}/cancel", anyKey, s.handleCancelWorkflow},
+		{"POST /v1/workflows/{id}/steps/{step}/approve", anyKey, s.handleDecideStep(true)},
+		{"POST /v1/workflows/{id}/steps/{step}/reject", anyKey, s.handleDecideStep(false)},
+		{"POST /v1/workflows/{id}/signals/{name}", anyKey, s.handleSignal},
+		{"GET /v1/approvals", anyKey, s.handleListApprovals},
+		{"GET /v1/agent-runs/{id}", anyKey, s.handleGetAgentRun},
+
+		{"POST /v1/schedules", anyKey, s.handleCreateSchedule},
+		{"GET /v1/schedules", anyKey, s.handleListSchedules},
+		{"GET /v1/schedules/{name}", anyKey, s.handleGetSchedule},
+		{"PUT /v1/schedules/{name}", anyKey, s.handlePutSchedule},
+		{"DELETE /v1/schedules/{name}", anyKey, s.handleDeleteSchedule},
+		{"POST /v1/schedules/{name}/pause", anyKey, s.handlePauseSchedule},
+		{"POST /v1/schedules/{name}/resume", anyKey, s.handleResumeSchedule},
+		{"POST /v1/schedules/{name}/trigger", anyKey, s.handleTriggerSchedule},
+
+		{"GET /v1/queues", anyKey, s.handleListQueues},
+		{"PUT /v1/queues/{name}", anyKey, s.handlePutQueue},
+		{"DELETE /v1/queues/{name}", anyKey, s.handleDeleteQueue},
+
+		{"GET /v1/workers", admin, s.handleListWorkers},
+		{"GET /v1/cluster", admin, s.handleCluster},
+
+		{"POST /v1/namespaces", admin, s.handleCreateNamespace},
+		{"GET /v1/namespaces", admin, s.handleListNamespaces},
+		{"PUT /v1/namespaces/{name}", admin, s.handleUpdateNamespace},
+
+		{"POST /v1/api-keys", admin, s.handleCreateAPIKey},
+		{"GET /v1/api-keys", admin, s.handleListAPIKeys},
+		{"DELETE /v1/api-keys/{id}", admin, s.handleRevokeAPIKey},
+	}
+}
+
 // Handler returns the API's HTTP handler with all routes and middleware.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.Handle("GET /ui/", uiHandler())
 	mux.Handle("GET /{$}", http.RedirectHandler("/ui/", http.StatusFound))
 
-	authed := func(pattern string, h http.HandlerFunc) {
-		mux.Handle(pattern, s.authenticate(h))
+	for _, r := range s.routes() {
+		h := http.Handler(r.handler)
+		switch r.access {
+		case admin:
+			h = s.authenticate(requireAdmin(r.handler))
+		case anyKey:
+			h = s.authenticate(h)
+		}
+		mux.Handle(r.pattern, h)
 	}
-	admin := func(pattern string, h http.HandlerFunc) {
-		mux.Handle(pattern, s.authenticate(requireAdmin(h)))
-	}
-
-	authed("POST /v1/tasks", s.handleCreateTask)
-	authed("GET /v1/tasks", s.handleListTasks)
-	authed("GET /v1/tasks/{id}", s.handleGetTask)
-	authed("POST /v1/tasks/{id}/cancel", s.handleCancelTask)
-	authed("POST /v1/tasks/{id}/requeue", s.handleRequeueTask)
-	authed("GET /v1/tasks/{id}/attempts", s.handleTaskAttempts)
-	authed("GET /v1/tasks/{id}/explanation", s.handleGetExplanation)
-	authed("POST /v1/tasks/{id}/explain", s.handleExplainTask)
-	authed("POST /v1/ai/workflow", s.handleAIWorkflow)
-	authed("POST /v1/ai/ask", s.handleAIAsk)
-	authed("GET /v1/tasks/{id}/logs", s.handleTaskLogs)
-	authed("GET /v1/dead-letter", s.handleDeadLetter)
-	authed("GET /v1/stats", s.handleStats)
-	authed("GET /v1/stats/timeline", s.handleTimeline)
-
-	authed("PUT /v1/workflow-definitions", s.handleSaveDefinition)
-	authed("POST /v1/workflow-definitions", s.handleSaveDefinition)
-	authed("GET /v1/workflow-definitions", s.handleListDefinitions)
-	authed("GET /v1/workflow-definitions/{name}", s.handleGetDefinition)
-
-	authed("POST /v1/workflows", s.handleCreateWorkflow)
-	authed("GET /v1/workflows", s.handleListWorkflows)
-	authed("GET /v1/workflows/{id}", s.handleGetWorkflow)
-	authed("POST /v1/workflows/{id}/cancel", s.handleCancelWorkflow)
-	authed("POST /v1/workflows/{id}/steps/{step}/approve", s.handleDecideStep(true))
-	authed("POST /v1/workflows/{id}/steps/{step}/reject", s.handleDecideStep(false))
-	authed("POST /v1/workflows/{id}/signals/{name}", s.handleSignal)
-	authed("GET /v1/approvals", s.handleListApprovals)
-	authed("GET /v1/agent-runs/{id}", s.handleGetAgentRun)
-
-	authed("POST /v1/schedules", s.handleCreateSchedule)
-	authed("GET /v1/schedules", s.handleListSchedules)
-	authed("GET /v1/schedules/{name}", s.handleGetSchedule)
-	authed("PUT /v1/schedules/{name}", s.handlePutSchedule)
-	authed("DELETE /v1/schedules/{name}", s.handleDeleteSchedule)
-	authed("POST /v1/schedules/{name}/pause", s.handlePauseSchedule)
-	authed("POST /v1/schedules/{name}/resume", s.handleResumeSchedule)
-	authed("POST /v1/schedules/{name}/trigger", s.handleTriggerSchedule)
-
-	authed("GET /v1/queues", s.handleListQueues)
-	authed("PUT /v1/queues/{name}", s.handlePutQueue)
-	authed("DELETE /v1/queues/{name}", s.handleDeleteQueue)
-
-	admin("GET /v1/workers", s.handleListWorkers)
-	admin("GET /v1/cluster", s.handleCluster)
-
-	admin("POST /v1/namespaces", s.handleCreateNamespace)
-	admin("GET /v1/namespaces", s.handleListNamespaces)
-	admin("PUT /v1/namespaces/{name}", s.handleUpdateNamespace)
-
-	admin("POST /v1/api-keys", s.handleCreateAPIKey)
-	admin("GET /v1/api-keys", s.handleListAPIKeys)
-	admin("DELETE /v1/api-keys/{id}", s.handleRevokeAPIKey)
 
 	// Tracing wraps everything but health checks. otelhttp names each span
 	// once the mux has matched a route.

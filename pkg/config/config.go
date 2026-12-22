@@ -53,7 +53,14 @@ type Config struct {
 	// PriorityAging raises a waiting task's priority one level per interval
 	// so low-priority work can't starve. Zero disables it.
 	PriorityAging time.Duration
+	// Retention deletes tasks and workflow runs this long after they finish.
+	// Zero keeps them forever.
+	Retention time.Duration
 }
+
+// MinRetention is the shortest retention period: daily model budgets add up
+// what the day's tasks spent, so those must still be there.
+const MinRetention = 24 * time.Hour
 
 type DB struct {
 	Host     string
@@ -180,6 +187,11 @@ func Load() (*Config, error) {
 	collect(wrap("CONDUCTOR_MAX_REQUEST_BYTES", err))
 	c.PriorityAging, err = time.ParseDuration(env("CONDUCTOR_PRIORITY_AGING", "60s"))
 	collect(wrap("CONDUCTOR_PRIORITY_AGING", err))
+	c.Retention, err = parseDays(env("CONDUCTOR_RETENTION", "0"))
+	collect(wrap("CONDUCTOR_RETENTION", err))
+	if err == nil && c.Retention != 0 && c.Retention < MinRetention {
+		collect(fmt.Errorf("CONDUCTOR_RETENTION must be 0 (keep everything) or at least %s", MinRetention))
+	}
 	c.Worker.Slots, err = strconv.Atoi(env("CONDUCTOR_WORKER_SLOTS", "2"))
 	collect(wrap("CONDUCTOR_WORKER_SLOTS", err))
 	if err == nil && c.Worker.Slots < 1 {
@@ -248,6 +260,18 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// parseDays parses a duration that may also be whole days, such as "30d".
+func parseDays(s string) (time.Duration, error) {
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		n, err := strconv.ParseUint(days, 10, 16)
+		if err != nil {
+			return 0, fmt.Errorf("invalid duration %q", s)
+		}
+		return time.Duration(n) * 24 * time.Hour, nil
+	}
+	return time.ParseDuration(s)
 }
 
 // parseLabels parses "k1=v1,k2=v2".

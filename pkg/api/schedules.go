@@ -80,17 +80,21 @@ func (s *Server) handlePutSchedule(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, createdOr(created), toScheduleJSON(stored))
 }
 
+// scheduleRequest starts a task or a workflow: exactly one of the target's
+// fields is set.
+type scheduleRequest struct {
+	Name          string `json:"name,omitempty" doc:"Required for POST; for PUT it is in the URL."`
+	Cron          string `json:"cron" doc:"Five fields (*/5 * * * *), or @hourly and the like."`
+	Timezone      string `json:"timezone,omitempty" doc:"An IANA time zone; UTC if omitted."`
+	MisfirePolicy string `json:"misfire_policy,omitempty" doc:"What to do about runs missed while the cluster was down: skip (default), run_once or catch_up."`
+	Enabled       *bool  `json:"enabled,omitempty" doc:"True if omitted."`
+	schedule.Target
+}
+
 // decodeSchedule reads and validates a schedule from the request body. A
 // name from the URL (pathName) is used if given; the body may repeat it.
 func (s *Server) decodeSchedule(w http.ResponseWriter, r *http.Request, pathName string) (db.Schedule, bool) {
-	var req struct {
-		Name          string `json:"name"`
-		Cron          string `json:"cron"`
-		Timezone      string `json:"timezone,omitempty"`
-		MisfirePolicy string `json:"misfire_policy,omitempty"`
-		Enabled       *bool  `json:"enabled,omitempty"`
-		schedule.Target
-	}
+	var req scheduleRequest
 	if !s.decode(w, r, &req) {
 		return db.Schedule{}, false
 	}

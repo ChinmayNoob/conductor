@@ -133,6 +133,8 @@ type Options struct {
 	DialOptions []grpc.DialOption
 	// PriorityAging raises a waiting task's priority one level per interval.
 	PriorityAging time.Duration
+	// Retention is how long finished tasks and runs are kept; 0 is forever.
+	Retention time.Duration
 }
 
 type Server struct {

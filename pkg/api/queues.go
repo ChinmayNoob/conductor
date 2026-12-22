@@ -38,6 +38,14 @@ func (s *Server) handleListQueues(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+type queueRequest struct {
+	ConcurrencyLimit  *int   `json:"concurrency_limit,omitempty" doc:"Tasks running at once; null is unlimited."`
+	RateLimit         *int   `json:"rate_limit,omitempty" doc:"Dispatches per rate period; null is unlimited."`
+	RatePeriodSeconds int    `json:"rate_period_seconds,omitempty"`
+	TokensPerMinute   *int64 `json:"tokens_per_minute,omitempty" doc:"Model tokens per minute; null is unlimited."`
+	Paused            bool   `json:"paused,omitempty"`
+}
+
 // handlePutQueue sets a queue's limits: at most concurrency_limit tasks
 // running at once, and at most rate_limit dispatches per rate_period_seconds.
 // Null means unlimited.
@@ -47,13 +55,7 @@ func (s *Server) handlePutQueue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "queue name must be lowercase letters, digits, '-' or '_'")
 		return
 	}
-	var req struct {
-		ConcurrencyLimit  *int   `json:"concurrency_limit"`
-		RateLimit         *int   `json:"rate_limit"`
-		RatePeriodSeconds int    `json:"rate_period_seconds"`
-		TokensPerMinute   *int64 `json:"tokens_per_minute"`
-		Paused            bool   `json:"paused"`
-	}
+	var req queueRequest
 	if !s.decode(w, r, &req) {
 		return
 	}

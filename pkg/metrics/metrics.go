@@ -74,6 +74,11 @@ var (
 		Help: "Schedule runs started.",
 	})
 
+	Pruned = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: ns, Name: "pruned_total",
+		Help: "Finished tasks and workflow runs deleted after the retention period.",
+	}, []string{"kind"})
+
 	LeaderElections = promauto.NewCounter(prometheus.CounterOpts{
 		Namespace: ns, Name: "leader_elections_total",
 		Help: "Times this coordinator became leader.",

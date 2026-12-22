@@ -1,0 +1,23 @@
+name: ship_order
+description: Five steps of a few seconds each, for watching a run survive a crash.
+inputs:
+  order_id: {required: true}
+defaults:
+  timeout: 1m
+steps:
+  - name: validate
+    run: sleep 3 && echo "order $INPUT_ORDER_ID is valid"
+  - name: reserve_stock
+    depends_on: [validate]
+    run: sleep 6 && echo "stock reserved"
+    compensate: echo "stock released"
+  - name: charge_card
+    depends_on: [validate]
+    run: sleep 8 && echo "card charged"
+    compensate: echo "card refunded"
+  - name: pack
+    depends_on: [reserve_stock, charge_card]
+    run: sleep 4 && echo "packed"
+  - name: ship
+    depends_on: [pack]
+    run: sleep 3 && echo "shipped"

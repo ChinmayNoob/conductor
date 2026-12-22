@@ -1,0 +1,24 @@
+# Changelog
+
+Notable changes, newest first. Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version may break things, and says so here.
+
+## [Unreleased]
+
+The first release will be 0.1.0.
+
+### What it does
+
+- **Tasks:** shell, HTTP, container, Kubernetes pod and language model tasks, with retries, back-off, timeouts, priorities, labels, delays, idempotency keys and a dead-letter queue.
+- **Workflows:** versioned YAML DAGs whose completed steps are undone when a later one fails, with approvals, signals and data passed between steps.
+- **Agents:** a model calling tools in a loop, every call its own durable task, so a crash repeats no finished call. Token and cost budgets.
+- **Scheduling:** cron schedules with time zones and misfire policies; queues with concurrency, rate and token limits.
+- **High availability:** standby coordinators take over within seconds; an old leader's late writes are fenced off.
+- **Operations:** a web dashboard, live task output, Prometheus metrics, OpenTelemetry traces (model calls and agents follow the GenAI conventions), an optional assistant that explains failures.
+- **Kubernetes:** a Helm chart, autoscaling on queue depth, and an operator for GitOps.
+- **Interfaces:** an HTTP API described in OpenAPI, a Go client and `conductorctl`.
+- **Retention:** `CONDUCTOR_RETENTION` deletes finished tasks and runs after a while. It is off by default.
+
+### Known limits
+
+- Tasks run at least once: a worker that dies in the middle of a task makes it run again.
+- Shell tasks run as the worker's own user; use container or Kubernetes tasks for code you don't trust.

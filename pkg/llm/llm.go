@@ -66,6 +66,7 @@ type Response struct {
 	Usage        Usage
 	Model        string // the model that actually answered
 	FinishReason string
+	ID           string // the provider's
 }
 
 // Provider completes conversations.
@@ -138,5 +139,5 @@ func New(c Config) (Provider, error) {
 	if !c.Configured() {
 		return nil, ErrNotConfigured
 	}
-	return newOpenAI(c), nil
+	return withTracing(newOpenAI(c), c), nil
 }

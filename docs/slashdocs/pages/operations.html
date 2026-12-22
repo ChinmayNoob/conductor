@@ -54,6 +54,7 @@ conductorctl workers           # every worker: address, labels, slots, running, 
         <tr><td><code>conductor_task_turnaround_seconds</code></td><td>leader</td><td>From dispatch to result</td></tr>
         <tr><td><code>conductor_workflows_finished_total{status}</code>, <code>conductor_workflow_compensations_total</code></td><td>leader</td><td>Runs by final status; compensations started</td></tr>
         <tr><td><code>conductor_schedule_runs_total</code></td><td>leader</td><td>Schedule runs started</td></tr>
+        <tr><td><code>conductor_pruned_total</code></td><td>leader</td><td>Tasks and runs deleted after the retention period, by kind</td></tr>
         <tr><td><code>conductor_llm_tokens_total{model,direction}</code>, <code>conductor_llm_cost_usd_total{model}</code></td><td>leader</td><td>Model usage and spend</td></tr>
         <tr><td><code>conductor_worker_slots</code>, <code>conductor_worker_tasks_running</code></td><td>workers</td><td>This worker's capacity and load</td></tr>
         <tr><td><code>conductor_worker_task_duration_seconds{type,result}</code></td><td>workers</td><td>How long tasks ran</td></tr>
@@ -75,6 +76,7 @@ conductorctl workers           # every worker: address, labels, slots, running, 
     </table></div>
     <h3 id="tracing">Traces and logs</h3>
     <p>Set <code>OTEL_EXPORTER_OTLP_ENDPOINT</code> to export OpenTelemetry traces over OTLP gRPC (the standard <code>OTEL_*</code> variables apply). A task's trace runs from the HTTP request, through its wait in the queue (the trace context is stored on the task), the dispatch and the worker, into the task itself, which receives <code>TRACEPARENT</code>. A workflow's steps share their run's trace. Logs are structured (<code>CONDUCTOR_LOG_FORMAT=json</code> or <code>text</code>) and carry task, workflow and worker IDs.</p>
+    <p>Model calls and agents follow OpenTelemetry's <a href="https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0/docs/gen-ai">conventions for generative AI</a>, version 0.1.0, so tools that understand them can show models, tokens and tool use. A model call is a <code>chat MODEL</code> span with its token counts and finish reason; an agent run is <code>invoke_agent STEP</code>, with its model calls and an <code>execute_tool NAME</code> span per tool call below it, even if a coordinator failed over in the middle. Prompts, answers and tool arguments are never put in traces, but error messages are. The conventions are still in development, so expect names to change when Conductor moves to a newer version.</p>
     <h3 id="health">Health endpoints</h3>
     <div class="table-wrap"><table>
       <thead><tr><th>Endpoint</th><th>Port</th><th>Healthy when</th></tr></thead>
@@ -102,6 +104,17 @@ conductorctl workers           # every worker: address, labels, slots, running, 
       <dt>A k8s task fails with ImagePullBackOff, or times out "never scheduled"</dt>
       <dd>The image or its pull secret is wrong, or no node fits the pod's resources and node selector. The error says which.</dd>
     </dl>
+
+    <h2 id="retention">Deleting old work</h2>
+    <p>By default Conductor keeps every task and workflow run, so the database keeps growing. Set <code>CONDUCTOR_RETENTION</code> on the coordinators (<code>coordinator.retention</code> in the Helm chart) to delete them a while after they finish, for example <code>30d</code> or <code>720h</code>. Every minute the leader deletes what has become too old, in small batches.</p>
+    <ul>
+      <li>A run goes as a whole, with its steps, tasks, signals and agent conversations. Unfinished work is never deleted, however old.</li>
+      <li>Dead-lettered tasks go too, so requeue the ones you still need in time.</li>
+      <li>An idempotency key is forgotten with its task or run: using it again starts new work.</li>
+      <li>The minimum is <code>24h</code>, because daily model budgets add up what the day's tasks spent.</li>
+      <li>Turning it on deletes everything that is already too old, and there is no undo: take a backup first if you may want it back.</li>
+      <li><code>conductor_pruned_total</code> counts what was deleted. Postgres reuses the freed space for new rows but doesn't shrink its files.</li>
+    </ul>
 
     <h2 id="backup">Backup and restore</h2>
     <p>Postgres holds everything: tasks and their history, definitions, runs, schedules, keys. Back it up like any production database (CloudNativePG or managed-service backups with point-in-time recovery, or <code>pg_dump</code>). After a restore, start the coordinators: the leader rebuilds its state from the database, and tasks that were running at backup time are recovered as lost and retried.</p>
@@ -147,6 +160,7 @@ conductorctl workers           # every worker: address, labels, slots, running, 
       <thead><tr><th>Variable</th><th>Default</th><th>Meaning</th></tr></thead>
       <tbody>
         <tr><td><code>CONDUCTOR_PRIORITY_AGING</code></td><td><code>60s</code></td><td>Waiting tasks gain a priority level per interval; <code>0</code> is strict priority</td></tr>
+        <tr><td><code>CONDUCTOR_RETENTION</code></td><td><code>0</code></td><td>Delete tasks and runs this long after they finish; see <a href="#retention">deleting old work</a></td></tr>
         <tr><td><code>CONDUCTOR_MAX_OUTPUT_BYTES</code></td><td>1 MiB</td><td>Output kept per task (beginning and end)</td></tr>
         <tr><td><code>CONDUCTOR_MAX_REQUEST_BYTES</code></td><td>1 MiB</td><td>Largest accepted request body</td></tr>
         <tr><td><code>CONDUCTOR_LOG_LEVEL</code>, <code>_FORMAT</code></td><td><code>info</code>, <code>text</code></td><td><code>debug</code> to <code>error</code>; <code>text</code> or <code>json</code></td></tr>

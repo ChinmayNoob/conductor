@@ -93,7 +93,7 @@ func (s *Server) lead(ctx context.Context, sess *db.LeaderSession, epoch int64) 
 		defer wg.Done()
 		s.takeOver(leadCtx)
 		for _, loop := range []func(context.Context){
-			s.dispatchLoop, s.recoveryLoop, s.workflowSweepLoop, s.scheduleLoop, s.waitTimeoutLoop, s.listen,
+			s.dispatchLoop, s.recoveryLoop, s.workflowSweepLoop, s.scheduleLoop, s.waitTimeoutLoop, s.retentionLoop, s.listen,
 		} {
 			wg.Add(1)
 			go func() {

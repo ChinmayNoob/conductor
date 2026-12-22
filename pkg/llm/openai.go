@@ -55,6 +55,7 @@ type oaRequest struct {
 }
 
 type oaResponse struct {
+	ID      string `json:"id"`
 	Model   string `json:"model"`
 	Choices []struct {
 		Message      oaMessage `json:"message"`
@@ -154,6 +155,7 @@ func (p *openAI) Complete(ctx context.Context, req Request) (*Response, error) {
 		Usage:        Usage{InputTokens: out.Usage.PromptTokens, OutputTokens: out.Usage.CompletionTokens},
 		Model:        out.Model,
 		FinishReason: choice.FinishReason,
+		ID:           out.ID,
 	}, nil
 }
 
@@ -175,11 +177,19 @@ func statusError(resp *http.Response, body []byte) error {
 	case resp.StatusCode == http.StatusTooManyRequests:
 		return &RateLimitError{RetryAfter: retryAfter(resp.Header), Message: msg}
 	case resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout:
-		return fmt.Errorf("%w: %s: %s", ErrTransient, resp.Status, msg)
+		return &statusCodeError{resp.StatusCode, fmt.Errorf("%w: %s: %s", ErrTransient, resp.Status, msg)}
 	default:
-		return fmt.Errorf("%w: %s: %s", ErrPermanent, resp.Status, msg)
+		return &statusCodeError{resp.StatusCode, fmt.Errorf("%w: %s: %s", ErrPermanent, resp.Status, msg)}
 	}
 }
+
+// statusCodeError is an error that came as an HTTP status.
+type statusCodeError struct {
+	code int
+	error
+}
+
+func (e *statusCodeError) Unwrap() error { return e.error }
 
 // retryAfter reads how long a 429 asks us to wait: retry-after-ms,
 // Retry-After in seconds or as a date, or a default.

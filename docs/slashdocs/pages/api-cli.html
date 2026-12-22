@@ -5,6 +5,7 @@
       <li>Bodies are JSON (workflow definitions may also be YAML). Errors are <code>{"error": "message"}</code> with a meaningful status: 400 invalid, 401 no or bad key, 403 not allowed, 404 not found, 409 conflict (already finished, already exists), 429 over a quota or budget.</li>
       <li>Creating something returns 201; an idempotent repeat (same idempotency key, unchanged definition, existing schedule on PUT) returns 200.</li>
       <li>The API is versioned under <code>/v1</code>. <code>GET /health</code> needs no key and reports whether the API can reach its database.</li>
+      <li><code>GET /openapi.json</code> describes every route in OpenAPI 3.0 and needs no key either. It is made from the server's own types; <code>docs/openapi.json</code> in the repository is the same file, for client generators.</li>
     </ul>
 <pre><code>export CONDUCTOR_URL=http://localhost:8081 CONDUCTOR_API_KEY=cnd_...
 curl -s -H "Authorization: Bearer $CONDUCTOR_API_KEY" \

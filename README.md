@@ -15,7 +15,9 @@ Run shell commands, HTTP calls and containers across a cluster of workers, with:
 
 Postgres is the only dependency.
 
-![The dashboard's workflow run page: the failed step, why, and what was undone](docs/images/dashboard-workflow.png)
+![A terminal recording: the leading coordinator is killed while two workflow steps run; the standby takes over in under a second and all five steps finish in five attempts](docs/images/failover.gif)
+
+*The leader is killed in the middle of a workflow. A standby takes over and the run finishes, with no step lost or repeated. Try it with `make demo`.*
 
 > **Status:** pre-1.0 and under active development. See [DEVLOG.md](DEVLOG.md) for how it's built, with diagrams.
 >
@@ -252,7 +254,9 @@ Every `/v1` route needs `Authorization: Bearer <api key>`. Admin keys may add `X
 | Schedules | `POST /v1/schedules` · `GET /v1/schedules` · `GET`/`DELETE /v1/schedules/{name}` · `POST /v1/schedules/{name}/{pause,resume,trigger}` |
 | Queues | `GET /v1/queues` · `PUT`/`DELETE /v1/queues/{name}` |
 | Admin | `GET /v1/workers` · `GET /v1/cluster` · `POST`/`GET /v1/namespaces` · `PUT /v1/namespaces/{name}` · `POST`/`GET /v1/api-keys` · `DELETE /v1/api-keys/{id}` |
-| Health | `GET /health` (no auth) |
+| Service | `GET /health` · `GET /openapi.json` (no auth) |
+
+The whole API is described in OpenAPI 3.0: the server has it at `/openapi.json` (no key needed), and [`docs/openapi.json`](docs/openapi.json) is the same file. Use it to generate a client for another language or to browse the API in a tool such as Swagger UI or Postman.
 
 The Go SDK in [`pkg/client`](pkg/client) covers all of it:
 
@@ -266,6 +270,8 @@ wf, _ = c.WaitForWorkflow(ctx, wf.ID)
 
 **Dashboard** at `/ui` (`/` redirects there), built into the binary. Sign in with an API key; it acts with that key's permissions. It shows what is running and waiting, every task with its attempts and live output, workflow runs drawn as a live diagram of which step failed and what was undone, approvals waiting for a decision, agent conversations, and workers, schedules and the dead-letter queue. You can cancel, requeue, pause or resume queues and schedules, and run schedules now. Design notes: [ADR 0002](docs/adr/0002-dashboard-stack.md).
 
+![The dashboard's workflow run page: the failed step, why, and what was undone](docs/images/dashboard-workflow.png)
+
 **Live output** from the CLI or HTTP:
 
 ```bash
@@ -273,7 +279,7 @@ conductorctl task logs <id> -f      # follows a running task, across retries
 conductorctl task attempts <id>     # every attempt, and why each one failed
 ```
 
-**Metrics:** every process serves Prometheus metrics on `:9090` (`CONDUCTOR_METRICS_LISTEN`). **Tracing:** set `OTEL_EXPORTER_OTLP_ENDPOINT` to send OpenTelemetry traces; a task's trace runs from the HTTP request through the queue into the task, which gets `TRACEPARENT`. To run all of it locally:
+**Metrics:** every process serves Prometheus metrics on `:9090` (`CONDUCTOR_METRICS_LISTEN`). **Tracing:** set `OTEL_EXPORTER_OTLP_ENDPOINT` to send OpenTelemetry traces; a task's trace runs from the HTTP request through the queue into the task, which gets `TRACEPARENT`. Model calls, agents and their tool calls follow the OpenTelemetry [GenAI conventions](https://github.com/open-telemetry/semantic-conventions-genai) (v0.1.0). To run all of it locally:
 
 ```bash
 OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317 docker compose --profile observability up -d --build --scale worker=3
@@ -333,6 +339,7 @@ All settings are environment variables; [.env.example](.env.example) lists them.
 | `CONDUCTOR_WORKER_TASK_TYPES` | | Run only these task types, e.g. `k8s` (default: every type the worker can) |
 | `CONDUCTOR_WORKER_PASS_ENV` | | Worker variables tasks may see, e.g. `AWS_REGION` |
 | `CONDUCTOR_PRIORITY_AGING` | `60s` | Waiting tasks gain one priority level per interval (`0` disables it) |
+| `CONDUCTOR_RETENTION` | `0` | Delete tasks and workflow runs this long after they finish, e.g. `30d` (`0` keeps them forever) |
 | `CONDUCTOR_SHUTDOWN_TIMEOUT` | `25s` | How long a stopping worker lets running tasks finish |
 | `CONDUCTOR_METRICS_LISTEN` | `:9090` | Prometheus metrics (`off` disables them) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | | Send traces over OTLP/gRPC; standard `OTEL_*` variables apply |
@@ -347,6 +354,7 @@ make help        # list targets
 make test        # unit tests
 make lint        # golangci-lint (runs in Docker)
 make up          # start the stack with 3 workers
+make demo        # kill the leader mid-workflow and watch the run carry on
 make e2e         # end-to-end suite against the running stack
 make chaos       # chaos suite: faults injected under load, then invariant checks
 make bench       # benchmarks at 1, 10 and 50 workers
@@ -364,6 +372,8 @@ CONDUCTOR_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5433/postgre
 ```
 
 CI runs lint, unit and database tests with the race detector, the end-to-end suite over plaintext (with tracing and the observability stack on) and mutual TLS, the operator's tests, the chart's lint and render checks, and the end-to-end suite again on a kind cluster, with dev Postgres and with CloudNativePG. The chaos suite runs nightly.
+
+To release a version, give it a section in [CHANGELOG.md](CHANGELOG.md) and push its tag (`git tag v0.1.0 && git push origin v0.1.0`). [release.yml](.github/workflows/release.yml) then publishes binaries, images for amd64 and arm64, and the Helm chart.
 
 ## Reliability and performance
 

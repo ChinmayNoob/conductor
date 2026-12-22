@@ -118,12 +118,18 @@ func (s *Server) handleExplainTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toExplanationJSON(e))
 }
 
+type describeRequest struct {
+	Description string `json:"description" doc:"What the workflow should do, in plain words."`
+}
+
+type askRequest struct {
+	Question string `json:"question"`
+}
+
 // POST /v1/ai/workflow: draft a workflow definition from a description. The
 // draft is returned for a person to read; nothing is saved.
 func (s *Server) handleAIWorkflow(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Description string `json:"description"`
-	}
+	var req describeRequest
 	if !s.decode(w, r, &req) {
 		return
 	}
@@ -147,9 +153,7 @@ func (s *Server) handleAIWorkflow(w http.ResponseWriter, r *http.Request) {
 
 // POST /v1/ai/ask: answer a question about the namespace, read-only.
 func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Question string `json:"question"`
-	}
+	var req askRequest
 	if !s.decode(w, r, &req) {
 		return
 	}

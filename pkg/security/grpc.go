@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/ChinmayNoob/conductor/pkg/config"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
@@ -38,11 +40,19 @@ func ServerOptions(cfg *config.Config) ([]grpc.ServerOption, error) {
 	return opts, nil
 }
 
+// deadPeer makes gRPC close a connection whose peer vanished. It looks open
+// until TCP gives up, about 15 minutes, and every call on it times out. With
+// this, on Linux, it closes once something sent has gone unacknowledged for
+// Timeout. (Pings only start during calls longer than Time, which there are
+// none of: by default, servers object to frequent ones.)
+var deadPeer = keepalive.ClientParameters{Time: 30 * time.Second, Timeout: 5 * time.Second}
+
 // DialOptions returns gRPC client options that send the cluster token and use
 // TLS when configured.
 func DialOptions(cfg *config.Config) ([]grpc.DialOption, error) {
 	token := "Bearer " + cfg.ClusterToken
 	opts := []grpc.DialOption{
+		grpc.WithKeepaliveParams(deadPeer),
 		grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any,
 			cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 			ctx = metadata.AppendToOutgoingContext(ctx, authHeader, token)

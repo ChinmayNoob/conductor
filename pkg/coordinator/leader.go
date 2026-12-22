@@ -106,10 +106,12 @@ func (s *Server) lead(ctx context.Context, sess *db.LeaderSession, epoch int64) 
 	// Watch the lock's session: if it dies, Postgres has released the lock
 	// and another coordinator may already lead.
 	ticker := time.NewTicker(sessionCheck)
+	deposed := true
 watch:
 	for {
 		select {
 		case <-ctx.Done():
+			deposed = false
 			break watch
 		case <-fencedOut:
 			s.log.Error("Fenced: another coordinator became leader")
@@ -118,9 +120,10 @@ watch:
 			// Only the session decides leadership: if it is gone, Postgres
 			// has released the lock. A slow database is not a lost session,
 			// so allow the ping plenty of time; fencing covers the gap.
-			pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
-			err := sess.Ping(pingCtx)
-			pingCancel()
+			err := pingWithin(ctx, sess, 5*time.Second)
+			if ctx.Err() != nil {
+				continue
+			}
 			if err != nil {
 				s.log.Error("Lost the leader session", "error", err)
 				break watch
@@ -135,16 +138,37 @@ watch:
 	}
 	ticker.Stop()
 
-	// Hand over cleanly: stop dispatching, but let the tasks on their way to
-	// workers arrive, and record it, while this coordinator still leads. If it
-	// was deposed, those writes are fenced and fail at once.
 	cancel()
+	if deposed {
+		// Turn callers away at once: the loops may take a while to stop if the
+		// database is out of reach.
+		s.mu.Lock()
+		s.epoch, s.ready = 0, false
+		s.mu.Unlock()
+	}
+	// Otherwise hand over cleanly: stop dispatching, but let the tasks on their
+	// way to workers arrive, and record it, while this coordinator still leads.
 	wg.Wait()
 	waitTimeout(&s.sends, handoverTimeout)
 	s.mu.Lock()
 	s.epoch, s.ready = 0, false
 	s.mu.Unlock()
 	s.resetState()
+}
+
+// pingWithin pings the session but waits no longer than d, even if the
+// connection is dead and the ping hangs.
+func pingWithin(ctx context.Context, sess *db.LeaderSession, d time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- sess.Ping(ctx) }()
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // takeOver prepares a new leader and then lets it take calls.
@@ -314,7 +338,7 @@ func (s *Server) listen(ctx context.Context) {
 	if s.opts.DSN == "" {
 		return
 	}
-	l := pq.NewListener(s.opts.DSN, time.Second, 10*time.Second, func(ev pq.ListenerEventType, err error) {
+	l := db.NewListener(s.opts.DSN, func(ev pq.ListenerEventType, err error) {
 		if err != nil {
 			s.log.Warn("Notification listener", "event", ev, "error", err)
 		}

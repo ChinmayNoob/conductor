@@ -11,7 +11,7 @@ import (
 	"net/url"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 // querier is satisfied by both *sql.DB and *sql.Tx, so every query method
@@ -32,10 +32,12 @@ type DB struct {
 // Open connects to Postgres, retrying until ctx is done so components can
 // start before the database is ready.
 func Open(ctx context.Context, dsn string) (*DB, error) {
-	conn, err := sql.Open("postgres", withoutJIT(withIdleLimit(WithUTC(dsn))))
+	connector, err := pq.NewConnector(withoutJIT(withIdleLimit(WithUTC(dsn))))
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
+	connector.Dialer(dialer{})
+	conn := sql.OpenDB(connector)
 	conn.SetMaxOpenConns(20)
 	// Keep every connection: a closed one means forking a new backend with
 	// cold caches the next time load spikes.

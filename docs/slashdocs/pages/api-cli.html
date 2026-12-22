@@ -62,6 +62,7 @@ curl -s -H "Authorization: Bearer $CONDUCTOR_API_KEY" \
         <tr><td><code>GET /v1/agent-runs/{id}</code></td><td>An agent's conversation, calls and their tasks</td></tr>
       </tbody>
     </table></div>
+    <p>A run of a <a href="{{link:code}}">workflow that is code</a> has <code>code</code> with its app, version, state (<code>running</code>, <code>queued</code> or <code>waiting</code>) and result, and its steps have <code>kind</code>, <code>call</code>, <code>attempt</code>, <code>result</code> and <code>result_bytes</code>.</p>
 
     <h3 id="live">Following a run live</h3>
     <p><code>GET /v1/workflows/{id}/events</code> answers with <a href="https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events">server-sent events</a> until the run ends:</p>
@@ -78,6 +79,19 @@ data: {"step":"research","task_id":"…","attempt":1,"turn":2,"role":"llm","offs
       <li><strong>Connect again</strong> if the stream ends before the run does: the API closes it when it restarts, and after 15 minutes. The new stream begins with the state now, what running tasks have written so far, and what ended in the last ten seconds. <code>offset</code> (in bytes, within the attempt) shows what you have already.</li>
     </ul>
     <p>The dashboard, <code>conductorctl workflow watch</code> and the Go client's <code>WatchWorkflow</code> all use this stream. A proxy in between must not buffer it; nginx is told so by a header.</p>
+
+    <h3 id="code">Serving workflows as code</h3>
+    <p>What a process that has the functions uses. The Python SDK does this for you; these routes are for writing an SDK for another language, and are described in full in <code>/openapi.json</code>.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Route</th><th>Does</th></tr></thead>
+      <tbody>
+        <tr><td><code>POST /v1/code/poll</code></td><td>Says that the process is alive, which functions it has and which turns it holds; waits up to 20 seconds for more. A turn comes with the run's input and its journal</td></tr>
+        <tr><td><code>POST /v1/code/turns/{id}/steps</code></td><td>Adds a step, before it is done; or starts a wait or a task</td></tr>
+        <tr><td><code>POST /v1/code/turns/{id}/steps/{number}</code></td><td>Records what became of a step</td></tr>
+        <tr><td><code>POST /v1/code/turns/{id}/end</code></td><td>Hands the turn back: the function returned, failed, or waits for steps</td></tr>
+      </tbody>
+    </table></div>
+    <p>Everything about a turn repeats its <code>lease</code>. <code>409</code> means that the turn is no longer yours: stop, and drop it. Every request can be repeated safely when its answer got lost.</p>
 
     <h3 id="history">A run's past, and forks</h3>
 <pre><code>GET /v1/workflows/{id}/history?after=0&amp;limit=100
@@ -225,7 +239,7 @@ with Client() as client:
     for event in client.runs.follow(run.id):
         if isinstance(event, TaskOutput):
             print(event.text, end="")</code></pre>
-    <p>Refusals by the server are <code>APIError</code> exceptions with <code>status_code</code> and <code>message</code>. When the server is away, reads and requests with an idempotency key are repeated, nothing else. <code>runs.follow(run_id)</code> yields the run after every change and its tasks' output as it is written, and connects again when the connection breaks. <code>runs.history(run_id)</code> returns what happened, <code>runs.get(run_id, at=seq)</code> the run as it was, and <code>runs.fork(run_id, "ship", {"country": "NL"})</code> starts a new run from a step. Administrative routes are reached with <code>client.request("GET", "/v1/workers")</code>. Workflows can be <a href="{{link:workflows#python}}">written in Python</a> too, and there is a helper for <a href="{{link:task-types#python}}">scripts that run as tasks</a>.</p>
+    <p>Refusals by the server are <code>APIError</code> exceptions with <code>status_code</code> and <code>message</code>. When the server is away, reads and requests with an idempotency key are repeated, nothing else. <code>runs.follow(run_id)</code> yields the run after every change and its tasks' output as it is written, and connects again when the connection breaks. <code>runs.history(run_id)</code> returns what happened, <code>runs.get(run_id, at=seq)</code> the run as it was, and <code>runs.fork(run_id, "ship", {"country": "NL"})</code> starts a new run from a step. Administrative routes are reached with <code>client.request("GET", "/v1/workers")</code>. <code>App</code> serves <a href="{{link:code}}">workflows that are Python functions</a>. Definitions can be <a href="{{link:workflows#python}}">written in Python</a> too, and there is a helper for <a href="{{link:task-types#python}}">scripts that run as tasks</a>.</p>
 
     <h2 id="dashboard">The dashboard</h2>
     <p>The API serves a web dashboard at <code>/ui/</code> (<code>/</code> redirects there), built into the binary. Sign in with an API key; it acts with that key's permissions, and admin keys can switch namespaces. Pages:</p>

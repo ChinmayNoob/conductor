@@ -4,6 +4,7 @@
   {"slug": "architecture", "title": "Architecture", "summary": "The three components, how a task travels through them, and how leader election, fencing and sagas keep work safe."},
   {"slug": "concepts", "title": "Core concepts", "summary": "Tasks, attempts, retries, queues, priorities, labels, namespaces and the delivery guarantees behind them."},
   {"slug": "workflows", "title": "Workflow reference", "summary": "Every field of a workflow definition: inputs, steps, dependencies, expressions, compensation and versioning."},
+  {"slug": "code", "title": "Workflows as code", "summary": "Durable workflows as ordinary Python functions: steps, waiting, undoing, versions, and what happens when the process dies."},
   {"slug": "task-types", "title": "Task types", "summary": "shell, http, container, k8s and llm tasks, plus the approval, signal and agent steps: what each runs, where, and what it returns."},
   {"slug": "ai", "title": "AI features", "summary": "Model calls with budgets, human approvals, durable agents and the operations assistant."},
   {"slug": "api-cli", "title": "API, CLI and Go SDK", "summary": "The HTTP API, the conductorctl command line and the Go client, with every route and command."},

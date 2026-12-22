@@ -1,0 +1,120 @@
+    <p>A workflow can be an ordinary Python function, with loops, ifs and <code>try</code>. It runs in a process of yours, and survives that process: kill it at any line, and another one goes on where it was.</p>
+
+    <h2 id="first">A first one</h2>
+<pre><code># shop.py
+from conductor_client import App, Context
+
+app = App("shop")
+
+@app.workflow("order")
+def order(ctx: Context, order_id: str):
+    stock = ctx.run(reserve, order_id, undo=put_back)    # done once; the result is remembered
+    for parcel in stock["parcels"]:
+        ctx.run(pack, parcel, retries=5)
+    if not ctx.wait_for_approval("Ship it?", timeout="1h"):
+        raise RuntimeError("nobody approved it")         # so put_back is called
+    ctx.run(ship, order_id)
+    ctx.sleep("3 days")                                  # holds no process
+    ctx.run(ask_for_review, order_id)
+    return {"ok": True}
+
+# reserve, put_back, pack, ... are functions like any other
+
+app.serve()      # connects to Conductor and runs these functions</code></pre>
+<pre><code>pip install ./sdk/python                       # in a clone; not on PyPI yet
+export CONDUCTOR_URL=http://localhost:8081 CONDUCTOR_API_KEY=...
+python shop.py                                 # leave it running; start it twice if you like
+
+conductorctl workflow start order -input '{"order_id": "1007"}'
+conductorctl workflow watch RUN_ID</code></pre>
+    <p>The parameters after <code>ctx</code> are the inputs of the workflow. A run is started like any other: from the command line, the API, a schedule, a webhook, the dashboard, or an AI tool. <code>app.serve()</code> only needs to reach the HTTP API with a key; nothing has to reach it.</p>
+    <p><a href="https://github.com/ChinmayNoob/conductor/blob/master/examples/python/order_workflow.py"><code>examples/python/order_workflow.py</code></a> is this one, complete and ready to be killed.</p>
+
+    <h2 id="replay">How it survives</h2>
+    <p>Conductor keeps a <strong>journal</strong> of each run: what every step was and what it returned. When the process dies, the next one calls the function <strong>again from its first line</strong>. Steps that are in the journal aren't done again: <code>ctx.run</code> returns the recorded result at once. So the function gets to where it was, with the same values in its variables, and goes on from there.</p>
+    <p>Two rules follow:</p>
+    <ul>
+      <li><strong>What touches the world belongs in a step</strong>: requests, files, databases. Outside of a step it would happen again in every replay.</li>
+      <li><strong>Between steps the function must go the same way every time.</strong> Don't decide anything by the clock, random numbers or a global variable. Use <code>ctx.now()</code>, <code>ctx.uuid()</code> and <code>ctx.random</code>, or put it into a step.</li>
+    </ul>
+    <div class="callout">
+      <strong class="label">At least once</strong>
+      A process that dies in the middle of a step leaves open whether its work was done, so the step is called again. Where that matters, pass <code>current_step().idempotency_key</code> on, which is the same both times, or mark the step <code>at_most_once=True</code>: it then fails instead. Once its result is recorded, a step is never called again.
+    </div>
+
+    <h2 id="context">What a function can do</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Call</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>ctx.run(f, *args)</code></td><td>Calls <code>f</code> as a step and returns its result. <code>f</code> may be <code>async</code></td></tr>
+        <tr><td><code>ctx.start(f, *args)</code></td><td>The same without waiting: returns a handle with <code>.result()</code>. At most 32 run at once</td></tr>
+        <tr><td><code>ctx.gather(a, b, …)</code></td><td>Waits for several handles and returns their results in order</td></tr>
+        <tr><td><code>ctx.sleep("3 days")</code></td><td>Seconds, a <code>timedelta</code>, or text such as <code>"1h 30m"</code>; up to 5 years</td></tr>
+        <tr><td><code>ctx.wait_for_approval(question, timeout=…)</code></td><td>Waits for a person. The answer is true if approved, and has <code>approved</code>, <code>by</code>, <code>comment</code> and <code>timed_out</code></td></tr>
+        <tr><td><code>ctx.wait_for_signal(name, timeout=…)</code></td><td>Waits for data from outside and returns it, or <code>None</code> when the time is up</td></tr>
+        <tr><td><code>ctx.task("make report")</code></td><td>Runs a <a href="{{link:task-types}}">task</a> on one of Conductor's workers: a command, a container, a request, a model call. Returns its <code>output</code> and <code>outputs</code>. <code>ctx.start_task</code> doesn't wait</td></tr>
+        <tr><td><code>ctx.now()</code>, <code>ctx.uuid()</code>, <code>ctx.random</code></td><td>The time, IDs and random numbers that stay the same in replays</td></tr>
+        <tr><td><code>ctx.replaying</code></td><td>Whether the next step was done before, for a log line that should come once</td></tr>
+      </tbody>
+    </table></div>
+    <p>While a function sleeps or waits it has no process, thread or slot. The run goes on wherever the app is served when the time comes.</p>
+
+    <h2 id="failures">When a step fails</h2>
+    <p>A step that raises is called again, by default up to 3 times with 1, 2 and 4 seconds between. Then <code>StepFailed</code> is raised in the function, which may catch it. These settings go into the call:</p>
+<pre><code>ctx.run(charge, order_id, retries=5, retry_delay="10s", timeout="1m", undo=refund, name="charge-card")</code></pre>
+    <ul>
+      <li>Raise <code>PermanentError</code> in a step to skip the retries.</li>
+      <li>After <code>timeout</code> an attempt counts as failed. Python can't stop a thread, so an ordinary function goes on in the background; an <code>async</code> one is cancelled.</li>
+      <li>Retries that are far away hold no process either.</li>
+    </ul>
+
+    <h2 id="undo">Undoing</h2>
+    <p>If the function raises, or the run is cancelled, every completed step that has an <code>undo</code> is undone, the last one first. The undo function is called with the step's result. This survives crashes as well.</p>
+    <ul>
+      <li>An undo applies until the run ends, whatever comes after it. If a step is past the point where undoing makes sense, catch the errors of what follows.</li>
+      <li>A cancelled run stops between two steps: the step under way is finished first.</li>
+      <li>An undo that fails after its retries is marked <code>COMPENSATION_FAILED</code>, and the others go on.</li>
+    </ul>
+
+    <h2 id="versions">Changing the code</h2>
+    <p>A run that is under way will be replayed with the code that is there. Fixing what happens inside a step is always fine. If the <em>steps</em> change, or their order, give the function a new version and keep the old one until its runs are done:</p>
+<pre><code>@app.workflow("order", version=2)
+def order(ctx, order_id): ...
+
+@app.workflow("order", version=1)
+def order_v1(ctx, order_id): ...</code></pre>
+    <ul>
+      <li>New runs start with the highest version. A run stays with the one it began with, and only processes that have it go on with the run.</li>
+      <li>If no process has it, the run waits and says so: <em>waits for a process that serves it</em>. Nothing is lost.</li>
+      <li>If you forget, Conductor notices: a step that isn't the one in the journal, by its name or its arguments, <strong>fails the run</strong> with both in the message, instead of giving one step the result of another. Nothing is undone then. <a href="{{link:workflows#fork}}">Fork</a> the run from that step with code that fits.</li>
+    </ul>
+
+    <h2 id="looking">Looking at runs</h2>
+    <p>The dashboard, <code>conductorctl workflow get</code>, <code>watch</code> and <code>history</code>, and <a href="{{link:ai#mcp}}">MCP</a> show these runs like the others. Steps appear as the function gets to them, with their arguments and results. <code>workflow get RUN_ID -at N</code> shows an earlier moment.</p>
+    <p><code>conductorctl workflow fork RUN_ID -from STEP</code> begins a new run that takes over the steps before that one, results included, and calls the function from there. If one of them was undone, the fork begins at that one, as what came later was built on it.</p>
+
+    <h2 id="serving">Serving</h2>
+    <ul>
+      <li>Start as many processes as you like. Each run is with one at a time, and <code>app.serve(slots=10)</code> says how many runs one takes at once.</li>
+      <li>On <code>SIGTERM</code> a process finishes its current steps, for at most <code>grace</code> seconds (25), and hands its runs back for others to go on with at once.</li>
+      <li>A killed process is noticed within about 3 seconds, a frozen one or one without network after 30. If it comes back, it can't write to the runs it lost.</li>
+      <li>A run whose process dies ten times in a row without a step getting done is given up.</li>
+      <li>A key serves the workflows of its <strong>own namespace</strong> only. Within it, any key can: it is given the inputs and results of the runs it takes.</li>
+    </ul>
+
+    <h2 id="limits">Limits</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>What</th><th>At most</th></tr></thead>
+      <tbody>
+        <tr><td>A step's result, as JSON</td><td>256 KiB. Store larger things elsewhere and return where they are</td></tr>
+        <tr><td>All results of a run</td><td>16 MiB</td></tr>
+        <tr><td>Steps of a run</td><td>10,000</td></tr>
+        <tr><td>Results shown with a run</td><td>16 KiB each; larger ones by their size</td></tr>
+      </tbody>
+    </table></div>
+    <p>Results come back the way JSON makes them: a tuple is a list, and a date has to be text. Arguments are shown in shortened form and results in full to everybody who can read the run, so <strong>keep secrets out of both</strong>: read them inside of the step.</p>
+    <p>Not possible for now: starting another workflow as a step, waiting for whichever of two things comes first, and <code>async def</code> for the workflow itself.</p>
+
+    <h2 id="which">Code or YAML?</h2>
+    <p>Use YAML when the steps are commands, containers or model calls and their order is known: it needs no process of yours, and every fork and diagram knows the whole graph. Use code when what happens next depends on what came before, or when the steps are functions you already have.</p>
+    <p>Why it is built this way: <a href="https://github.com/ChinmayNoob/conductor/blob/master/docs/adr/0007-workflows-as-code.md">ADR 0007</a>.</p>

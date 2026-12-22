@@ -10,6 +10,7 @@ The first release will be 0.1.0.
 
 - **Tasks:** shell, HTTP, container, Kubernetes pod, language model and MCP tool tasks, with retries, back-off, timeouts, priorities, labels, delays, idempotency keys and a dead-letter queue.
 - **Workflows:** versioned YAML DAGs whose completed steps are undone when a later one fails, with approvals, signals and data passed between steps. A step can run once per item of a list (`for_each`).
+- **Workflows as code:** a Python function with loops, ifs and `try` is a durable workflow. Kill its process at any line and another one goes on where it was: recorded steps are not repeated. It can sleep for days, wait for people and signals without a process, run steps in parallel, and undo them.
 - **Agents:** a model calling tools in a loop, every call its own durable task, so a crash repeats no finished call. Their tools are commands or come from MCP servers. Token and cost budgets.
 - **AI tools:** an MCP server at `/mcp`: Claude, Cursor and others start and follow workflows, and people approve from there.
 - **Webhooks:** signed events from GitHub, Stripe and Standard Webhooks senders start workflows, once per event, also when no coordinator is up as they arrive.
@@ -21,16 +22,18 @@ The first release will be 0.1.0.
 - **Operations:** a web dashboard, Prometheus metrics, OpenTelemetry traces (model calls and agents follow the GenAI conventions), an optional assistant that explains failures.
 - **Kubernetes:** a Helm chart, autoscaling on queue depth, and an operator for GitOps.
 - **Interfaces:** an HTTP API described in OpenAPI, clients for Go and Python, and `conductorctl`.
-- **Python:** `sdk/python` has a synchronous and an asynchronous client that follows runs live, a builder that writes workflow definitions in Python, and a helper for scripts that run as tasks. Not on PyPI yet.
+- **Python:** `sdk/python` has a synchronous and an asynchronous client that follows runs live, a builder that writes workflow definitions in Python, `App` for workflows as code, and a helper for scripts that run as tasks. Not on PyPI yet.
 - **Simulation tests:** `test/sim` runs whole clusters in virtual time through storms decided by a seed, so any failure can be repeated exactly.
 - **Retention:** `CONDUCTOR_RETENTION` deletes finished tasks and runs after a while. It is off by default.
 
 ### Upgrading from a build of `master`
 
 - Migration 0019 adds the history. It is short, but creating its triggers waits for writes to tasks and runs to finish, and blocks new ones meanwhile. Runs that are going on get a history from then on; those that had finished have none.
+- Migration 0020 is for workflows as code. It adds a table and columns to `workflow_steps`, and rewrites none. Upgrade the coordinators and the API before you serve functions.
 - The history takes space, about 1.3 KB for each task of a run, and goes with its run when `CONDUCTOR_RETENTION` deletes it.
 
 ### Known limits
 
 - Tasks run at least once: a worker that dies in the middle of a task makes it run again.
+- Workflows as code are for Python only. The step that a process died in is called again, a run has at most 10,000 steps, and a step's result at most 256 KiB.
 - Shell tasks run as the worker's own user; use container or Kubernetes tasks for code you don't trust.

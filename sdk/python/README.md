@@ -1,8 +1,11 @@
 # Conductor for Python
 
-A client for [Conductor](https://github.com/ChinmayNoob/conductor), a durable task and workflow engine that needs only Postgres. With it you start and follow workflows from Python, write their definitions in Python, and read inputs and write outputs in scripts that run as tasks.
+A client for [Conductor](https://github.com/ChinmayNoob/conductor), a durable task and workflow engine that needs only Postgres. With it you
 
-**Your Python code doesn't run the steps.** A workflow written here becomes the same definition as one in YAML. Conductor stores it, and its workers run the commands, requests, containers and model calls. The program that started a run may exit; the run goes on.
+- write durable workflows as [ordinary Python functions](#workflows-as-code), which survive the process they run in,
+- start and follow runs from Python,
+- write definitions of [workflows that Conductor's workers run](#workflows-that-workers-run): commands, requests, containers and model calls,
+- read inputs and write outputs in [scripts that run as tasks](#scripts-that-run-as-a-task).
 
 ## Quick start
 
@@ -36,6 +39,51 @@ with Client() as client:
 ```
 
 [examples/python/refund_agent.py](../../examples/python/refund_agent.py) goes further: an agent looks into a refund, a person approves it, and the output is shown as it is written.
+
+## Workflows as code
+
+```python
+from conductor_client import App, Context
+
+app = App("shop")  # CONDUCTOR_URL and CONDUCTOR_API_KEY, or url= and api_key=
+
+
+@app.workflow("order")
+def order(ctx: Context, order_id: str) -> dict:
+    stock = ctx.run(reserve, order_id, undo=put_back)
+    for parcel in stock["parcels"]:
+        ctx.run(pack, parcel, retries=5)
+    if not ctx.wait_for_approval("Ship it?", timeout="1h"):
+        raise RuntimeError("nobody approved it")  # put_back is called
+    label, invoice = ctx.gather(ctx.start(print_label, order_id), ctx.start(send_invoice, order_id))
+    ctx.sleep("3 days")
+    ctx.run(ask_for_review, order_id)
+    return {"label": label}
+
+
+app.serve()  # until SIGTERM or Ctrl-C
+```
+
+Start a run with `client.runs.start("order", {"order_id": "1007"})`, `conductorctl workflow start`, a schedule or a webhook. [examples/python/order_workflow.py](../../examples/python/order_workflow.py) is complete: run it, and kill it in the middle.
+
+**What happens when the process dies:** the next one calls the function again from the top. Each step that is recorded returns its result at once, so the function gets to where it was and goes on. Hence two rules: what touches the world belongs in a step, and between steps the function has to go the same way every time (`ctx.now()`, `ctx.uuid()` and `ctx.random` help).
+
+| | |
+|---|---|
+| `ctx.run(f, *args, **kwargs)` | Call `f`, sync or async, as a step. Settings: `name` `retries` (3) `retry_delay` (1 s, doubling) `timeout` `undo` `at_most_once` |
+| `ctx.start(...)`, `ctx.gather(...)` | Steps in parallel, each in a thread |
+| `ctx.sleep(...)` | `90`, `"1h 30m"`, `"3 days"`, a `timedelta`. Holds no process |
+| `ctx.wait_for_approval(question, timeout=)` | A `Decision`, true if approved |
+| `ctx.wait_for_signal(name, timeout=)` | The signal's data, or `None` |
+| `ctx.task(command, ...)`, `ctx.start_task(...)` | A task on a Conductor worker, with the settings of `client.tasks.submit` |
+
+- A step whose process dies in the middle is called again. `current_step().idempotency_key` is the same then; pass it on.
+- `StepFailed` is raised in the function when a step's retries are used up. Raise `PermanentError` in a step to have none.
+- Results must be JSON, at most 256 KiB each. Tuples come back as lists. They can be read by whoever can read the run, and so can the arguments, in short form: no secrets.
+- When you change which steps there are, or their order, register the function under a new `version=2` and keep the old one as `version=1` until its runs are done. A mismatch fails the run with a message that names the step.
+- An ordinary step that times out goes on in its thread, since Python can't stop it. Async steps are cancelled.
+
+More in the [docs](../../docs/slashdocs/pages/code.html).
 
 ## The client
 
@@ -91,7 +139,9 @@ fixed = client.workflows.apply(wf)
 run = client.runs.fork(run.id, "charge_card", version=fixed.version)
 ```
 
-## Workflows
+## Workflows that workers run
+
+A `Workflow` written here becomes the same definition as one in YAML. Conductor stores it, and its workers run the steps, not your Python process. The program that started a run may exit; the run goes on.
 
 Each step type has a method: `shell`, `http`, `container`, `k8s`, `llm`, `agent`, `mcp`, `approval`, `signal`.
 

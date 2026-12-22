@@ -137,6 +137,28 @@ stateDiagram-v2
     <p>Triggers on the tables of runs, steps, items, tasks and agents add an entry to <code>workflow_history</code> for every change, in the same transaction, so the history can't disagree with the state and no code can forget to write it. An entry says what the thing is like from then on. To show a run as it was, the API folds the entries up to that moment with one pure function: the last entry about each step and task wins. Tasks outside of runs cost no entry, only a look at a condition.</p>
     <p>A <a href="{{link:workflows#fork}}">fork</a> is an ordinary run of which some steps begin as completed, with a copy of the original's outputs. The reconciler then goes on from there as it would after a restart, and leaves those steps alone when it undoes a failed fork.</p>
 
+    <h2 id="code">How workflows as code run</h2>
+    <p>For a <a href="{{link:code}}">workflow that is code</a> the steps aren't known beforehand: a Python function adds them as it goes. Its process asks for work with one long request, which is its heartbeat too, and is given a run for a <em>turn</em>. A turn is a task, so it is claimed, fenced and recovered like any other, and it comes with the steps so far.</p>
+<figure class="diagram"><pre class="mermaid">sequenceDiagram
+    participant P as Your process
+    participant A as api
+    participant L as leader
+    participant D as Postgres
+    P->>A: poll: I have "order" v1, and room
+    A->>L: claim a turn
+    L->>D: turn is with P, lease 1
+    A-->>P: run 7, its input and journal
+    P->>A: step 3 starts: pack("B")
+    A->>D: INSERT, if lease 1 still holds
+    P->>P: pack("B")
+    P->>A: step 3 completed
+    A->>D: UPDATE, if lease 1 still holds
+    P->>A: step 4: sleep 3 days
+    A->>L: start the wait
+    P->>A: end of turn, waiting for step 4
+    Note over P,D: Three days later the leader queues the next turn, for any process</pre></figure>
+    <p>Starting and finishing a step of the function's own is one statement each, which the API executes without the leader. The statement first locks the turn's row with the lease that the process names. If the turn was taken away meanwhile, because the process was silent for too long, it changes nothing and the process hears <code>409</code>.</p>
+
     <h2 id="data">What Postgres holds</h2>
     <div class="table-wrap"><table>
       <thead><tr><th>Table</th><th>Holds</th></tr></thead>
@@ -144,7 +166,8 @@ stateDiagram-v2
         <tr><td><code>tasks</code></td><td>Every task: type, spec, environment, label requirements, queue, priority, status, current attempt, result, output, model usage</td></tr>
         <tr><td><code>task_attempts</code></td><td>Earlier attempts of retried tasks: worker, timing, error, output</td></tr>
         <tr><td><code>workflow_definitions</code></td><td>Versioned definitions, per namespace</td></tr>
-        <tr><td><code>workflows</code>, <code>workflow_steps</code></td><td>Runs with their definition snapshot, and per-step status, task, outputs and waits</td></tr>
+        <tr><td><code>workflows</code>, <code>workflow_steps</code></td><td>Runs with their definition snapshot, and per-step status, task, outputs and waits. For workflows as code the steps are the journal</td></tr>
+        <tr><td><code>code_runs</code></td><td>Of runs of code: the turn they are at, what they wait for, and what the function returned</td></tr>
         <tr><td><code>workflow_history</code></td><td>Every change of every run, append-only</td></tr>
         <tr><td><code>schedules</code></td><td>Cron, time zone, misfire policy, target, next and last run</td></tr>
         <tr><td><code>webhooks</code>, <code>webhook_deliveries</code></td><td>Who may send events, their secrets, and the latest events with their payloads</td></tr>
@@ -163,5 +186,6 @@ stateDiagram-v2
       <li><strong>AI calls are ordinary tasks</strong> (ADR 0003): they inherit retries, limits, cancellation and tracing.</li>
       <li><strong>Kubernetes as a home, not a dependency</strong> (ADR 0004): task pods through a small REST client, autoscaling from a SQL function, an operator that only uses the HTTP API.</li>
       <li><strong>Triggers write a run's history</strong> (ADR 0006), and a fork keeps only work that still stands and never undoes the original's.</li>
+      <li><strong>A workflow as code is replayed from its journal</strong> (ADR 0007): its processes poll over HTTP, a turn is a task, and a step is two statements and no task.</li>
     </ul>
     <p>The records are in <code>docs/adr</code> in the repository; <code>DEVLOG.md</code> tells the story of each phase with diagrams.</p>

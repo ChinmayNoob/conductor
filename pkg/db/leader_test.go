@@ -74,6 +74,58 @@ func TestLeaderElectionIsExclusive(t *testing.T) {
 	}
 }
 
+// A host that vanishes doesn't close its connection. The lock must not wait
+// for TCP to notice.
+func TestSilentLeaderLosesTheLock(t *testing.T) {
+	defer func(d time.Duration) { leaderIdleTimeout = d }(leaderIdleTimeout)
+	leaderIdleTimeout = 500 * time.Millisecond
+	db := testDB(t)
+	ctx := context.Background()
+	a := must[*LeaderSession](t)(db.NewLeaderSession(ctx))
+	defer a.Release()
+	b := must[*LeaderSession](t)(db.NewLeaderSession(ctx))
+	defer b.Release()
+
+	if !must[bool](t)(a.TryAcquire(ctx)) {
+		t.Fatal("did not get the lock")
+	}
+	for range 10 { // a leader that pings keeps it
+		time.Sleep(100 * time.Millisecond)
+		if err := a.Ping(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if must[bool](t)(b.TryAcquire(ctx)) {
+		t.Fatal("two coordinators hold the lock")
+	}
+	time.Sleep(time.Second)
+	if !must[bool](t)(b.TryAcquire(ctx)) {
+		t.Fatal("the silent leader still holds the lock")
+	}
+}
+
+// The connection that held the lock must not go back to the pool: its idle
+// timeout would break a later query.
+func TestReleasedLeaderSessionIsNotReused(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	a := must[*LeaderSession](t)(db.NewLeaderSession(ctx))
+	if !must[bool](t)(a.TryAcquire(ctx)) {
+		t.Fatal("did not get the lock")
+	}
+	a.Release()
+	for range 5 {
+		var timeout string
+		if err := db.conn.QueryRow(`SHOW idle_session_timeout`).Scan(&timeout); err != nil || timeout != "0" {
+			t.Fatalf("a pooled connection has idle timeout %q (%v)", timeout, err)
+		}
+	}
+	var timeout string
+	if err := db.conn.QueryRow(`SHOW idle_in_transaction_session_timeout`).Scan(&timeout); err != nil || timeout != "10s" {
+		t.Fatalf("idle transactions may last %q (%v), want 10s", timeout, err)
+	}
+}
+
 func TestEpochFencing(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()

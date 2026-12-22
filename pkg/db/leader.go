@@ -3,8 +3,10 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -30,7 +32,14 @@ type Leader struct {
 // releases the lock and a standby can take over.
 type LeaderSession struct {
 	conn *sql.Conn
+	held bool // had the lock
 }
+
+// leaderIdleTimeout is how long the lock outlives a leader whose host vanished
+// (power loss, network partition): Postgres never sees the connection close
+// then, and would keep the lock until TCP gives up, which can take hours. The
+// leader pings every second. A variable for tests.
+var leaderIdleTimeout = 15 * time.Second
 
 func (db *DB) NewLeaderSession(ctx context.Context) (*LeaderSession, error) {
 	conn, err := db.conn.Conn(ctx)
@@ -44,7 +53,18 @@ func (db *DB) NewLeaderSession(ctx context.Context) (*LeaderSession, error) {
 func (s *LeaderSession) TryAcquire(ctx context.Context) (bool, error) {
 	var ok bool
 	err := s.conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, leaderLockID).Scan(&ok)
-	return ok, err
+	if err != nil || !ok {
+		return false, err
+	}
+	s.held = true
+	if _, err := s.conn.ExecContext(ctx, fmt.Sprintf(`SET idle_session_timeout = %d`, leaderIdleTimeout.Milliseconds())); err != nil {
+		if ctx.Err() != nil {
+			return false, err
+		}
+		slog.Warn("Can't limit how long the leader session may be idle (needs Postgres 14): "+
+			"if this host vanishes, failover waits for TCP to notice", "error", err)
+	}
+	return true, nil
 }
 
 // Ping checks that the session (and so the lock) is still alive.
@@ -57,9 +77,13 @@ func (s *LeaderSession) Ping(ctx context.Context) error {
 func (s *LeaderSession) Release() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	// Unlock explicitly: Close returns a healthy connection to the pool,
-	// where the session (and its lock) would otherwise live on.
-	_, _ = s.conn.ExecContext(ctx, `SELECT pg_advisory_unlock_all()`)
+	if s.held {
+		// Unlock explicitly, so a standby needn't wait for Postgres to notice
+		// that the connection is gone. It mustn't go back to the pool, where it
+		// would keep its idle timeout (and, if unlocking failed, the lock).
+		_, _ = s.conn.ExecContext(ctx, `SELECT pg_advisory_unlock_all()`)
+		_ = s.conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
 	s.conn.Close()
 }
 

@@ -32,7 +32,7 @@ type DB struct {
 // Open connects to Postgres, retrying until ctx is done so components can
 // start before the database is ready.
 func Open(ctx context.Context, dsn string) (*DB, error) {
-	conn, err := sql.Open("postgres", WithUTC(dsn))
+	conn, err := sql.Open("postgres", withIdleLimit(WithUTC(dsn)))
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
@@ -59,17 +59,27 @@ func Open(ctx context.Context, dsn string) (*DB, error) {
 	}
 }
 
+// withIdleLimit makes Postgres end transactions whose client went silent. A
+// leader whose host vanished mid-transaction would otherwise keep its share
+// lock on the leader row, and no other could be elected (see BumpEpoch).
+func withIdleLimit(dsn string) string {
+	return withParam(dsn, "idle_in_transaction_session_timeout", "10000")
+}
+
 // WithUTC pins the session time zone to UTC. Several columns are TIMESTAMP
 // without a zone and are compared with NOW(), so the session zone must match
 // the UTC values the code stores.
-func WithUTC(dsn string) string {
+func WithUTC(dsn string) string { return withParam(dsn, "timezone", "UTC") }
+
+// withParam sets a session parameter in a URL DSN that doesn't set it.
+func withParam(dsn, key, value string) string {
 	u, err := url.Parse(dsn)
 	if err != nil || u.Scheme == "" {
 		return dsn
 	}
 	q := u.Query()
-	if q.Get("timezone") == "" {
-		q.Set("timezone", "UTC")
+	if q.Get(key) == "" {
+		q.Set(key, value)
 		u.RawQuery = q.Encode()
 	}
 	return u.String()

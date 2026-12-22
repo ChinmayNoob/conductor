@@ -21,7 +21,8 @@ import (
 // dedicated session. The holder bumps the epoch in coordinator_leader and
 // runs the dispatch, recovery, workflow and schedule loops; the others are
 // hot standbys that redirect callers to it. Postgres releases the lock when
-// the leader's session dies, so a standby takes over within about a second.
+// the leader's session dies, so a standby takes over within about a second
+// (about 15 if its host vanished without closing the connection).
 //
 // Every write the leader makes is fenced: it re-checks the epoch under a
 // share lock on the leader row, in the same transaction (fenced) or the same
@@ -84,30 +85,23 @@ func (s *Server) lead(ctx context.Context, sess *db.LeaderSession, epoch int64) 
 	fencedOut := s.fencedOut
 	s.mu.Unlock()
 
-	if err := s.db.SetPriorityAging(leadCtx, s.opts.PriorityAging); err != nil {
-		s.log.Error("Failed to apply priority aging", "error", err)
-	}
-	s.rebuild(leadCtx)
-	// Only now take calls: a result that arrived during the rebuild would
-	// leave its task tracked as running.
-	s.mu.Lock()
-	s.ready = true
-	s.mu.Unlock()
-	if err := s.registerExamples(leadCtx); err != nil {
-		s.log.Error("Failed to register example workflows", "error", err)
-	}
-
-	loops := []func(context.Context){
-		s.dispatchLoop, s.recoveryLoop, s.workflowSweepLoop, s.scheduleLoop, s.waitTimeoutLoop, s.listen,
-	}
+	// Set up in the background: the session must be pinged meanwhile, or
+	// Postgres ends it.
 	var wg sync.WaitGroup
-	for _, loop := range loops {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			loop(leadCtx)
-		}()
-	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		s.takeOver(leadCtx)
+		for _, loop := range []func(context.Context){
+			s.dispatchLoop, s.recoveryLoop, s.workflowSweepLoop, s.scheduleLoop, s.waitTimeoutLoop, s.listen,
+		} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				loop(leadCtx)
+			}()
+		}
+	}()
 
 	// Watch the lock's session: if it dies, Postgres has released the lock
 	// and another coordinator may already lead.
@@ -151,6 +145,25 @@ watch:
 	s.epoch, s.ready = 0, false
 	s.mu.Unlock()
 	s.resetState()
+}
+
+// takeOver prepares a new leader and then lets it take calls.
+func (s *Server) takeOver(ctx context.Context) {
+	if err := s.db.SetPriorityAging(ctx, s.opts.PriorityAging); err != nil {
+		s.log.Error("Failed to apply priority aging", "error", err)
+	}
+	s.rebuild(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	// Only now take calls: a result that arrived during the rebuild would
+	// leave its task tracked as running.
+	s.mu.Lock()
+	s.ready = true
+	s.mu.Unlock()
+	if err := s.registerExamples(ctx); err != nil {
+		s.log.Error("Failed to register example workflows", "error", err)
+	}
 }
 
 // waitTimeout waits for wg, but no longer than d.

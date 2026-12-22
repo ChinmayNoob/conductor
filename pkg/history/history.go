@@ -204,8 +204,14 @@ func Replay(entries []Entry) *Run {
 		return nil
 	}
 	r := &Run{Steps: make(map[string]*Step), tasks: make(map[uuid.UUID]*Task), agents: make(map[uuid.UUID]*Agent)}
-	for i := range entries {
-		r.apply(&entries[i])
+	for _, e := range entries {
+		// An entry has the time its transaction began. Of two at once, the
+		// later change can have the earlier time; nothing should seem to end
+		// before it started.
+		if e.At.Before(r.At) {
+			e.At = r.At
+		}
+		r.apply(&e)
 	}
 	return r
 }

@@ -134,6 +134,19 @@ class AgentState:
 
 
 @dataclass(frozen=True, kw_only=True)
+class StepAttempt:
+    """An attempt of a step's task, as far as it had got."""
+
+    attempt: int
+    status: str
+    picked_at: datetime
+    worker_id: int | None = None
+    error: str = ""
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
 class StepState:
     """A step of a run."""
 
@@ -150,6 +163,38 @@ class StepState:
     agent_run_id: str | None = None
     agent: AgentState | None = None
     items: dict[str, int] = field(default_factory=dict)  # of a for_each step: how many per status
+    inherited_from: str | None = None  # the run that did the step, if a fork took over its result
+    # Only of a run as it was, from runs.get with at:
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    attempts: list[StepAttempt] = field(default_factory=list)
+
+
+@dataclass(frozen=True, kw_only=True)
+class AsOf:
+    """The moment of its history that a run is shown at."""
+
+    seq: int
+    at: datetime
+
+
+@dataclass(frozen=True, kw_only=True)
+class ForkOrigin:
+    """The run that another one branched off from."""
+
+    id: str
+    step: str  # from which on everything ran anew
+    deleted: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class Fork:
+    """A run that branched off."""
+
+    id: str
+    step: str
+    status: str
+    created_at: datetime
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -170,7 +215,10 @@ class Run:
     trace_id: str = ""
     llm_spend: ModelSpend | None = None  # not in lists
     steps: list[StepState] = field(default_factory=list)  # not in lists
-    created: bool = False  # from start: False if the idempotency key matched an earlier run
+    forked_from: ForkOrigin | None = None
+    forks: list[Fork] = field(default_factory=list)  # not in lists
+    as_of: AsOf | None = None  # not the run as it is, but as it was
+    created: bool = False  # from start and fork: False if the idempotency key matched an earlier run
 
     @property
     def done(self) -> bool:
@@ -183,6 +231,34 @@ class Run:
             if step.name == name:
                 return step
         raise KeyError(name)
+
+
+@dataclass(frozen=True, kw_only=True)
+class HistoryEntry:
+    """A change of a run."""
+
+    seq: int  # names this moment, for runs.get
+    at: datetime
+    event: str  # like step.completed or task.retrying
+    text: str  # the same in words
+    status: str = ""
+    step: str = ""
+    item: int | None = None  # of a for_each step
+    undo: bool = False  # the task compensates the step
+    task_id: str | None = None
+    attempt: int = 0
+    worker_id: int | None = None
+    error: str = ""
+    decided_by: str = ""
+
+
+@dataclass(frozen=True, kw_only=True)
+class History:
+    """A part of what happened to a run, in order."""
+
+    recording: str  # full, partial (from the middle of the run on) or none
+    total: int  # entries in the whole history so far
+    entries: list[HistoryEntry]
 
 
 @dataclass(frozen=True, kw_only=True)

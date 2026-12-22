@@ -148,7 +148,7 @@ func TestRunAsItWas(t *testing.T) {
 		t.Helper()
 		past, err := f.GetWorkflowAt(f.ctx, wf.ID, e.Seq)
 		f.must(err)
-		if past.AsOf == nil || past.AsOf.Seq != e.Seq || !past.AsOf.At.Equal(e.At) || string(past.Input) != string(wf.Input) || len(past.Steps) != 4 {
+		if past.AsOf == nil || past.AsOf.Seq != e.Seq || past.AsOf.At.Before(e.At) || string(past.Input) != string(wf.Input) || len(past.Steps) != 4 {
 			t.Errorf("as of #%d: %+v", e.Seq, past)
 		}
 		return past

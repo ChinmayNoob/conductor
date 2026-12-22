@@ -200,6 +200,17 @@ func TestReplayIsPure(t *testing.T) {
 	}
 }
 
+// Two transactions at once: the one that began first changed the run last.
+func TestReplayNeverGoesBackInTime(t *testing.T) {
+	h, _, _, _ := saga()
+	h.entries[5].At = *h.seconds(4) // charge completes "before" it starts
+	run := Replay(h.entries[:6])
+	a := run.Steps["charge"].Task.Attempts[0]
+	if !run.At.Equal(*h.seconds(5)) || a.EndedAt.Before(*a.StartedAt) {
+		t.Errorf("at %v the attempt is %+v", run.At, a)
+	}
+}
+
 func TestText(t *testing.T) {
 	from := uuid.MustParse("12345678-0000-0000-0000-000000000000")
 	three := 3

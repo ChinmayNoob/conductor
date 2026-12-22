@@ -22,6 +22,7 @@ from .models import (
     Approval,
     Attempt,
     Definition,
+    History,
     Item,
     Queue,
     Run,
@@ -359,8 +360,44 @@ class AsyncRuns:
         )
         return replace(decode(Run, response.json()), created=response.status_code == 201)
 
-    async def get(self, run_id: str) -> Run:
-        return decode(Run, (await self._client._send("GET", _wire.path("workflows", run_id))).json())
+    async def get(self, run_id: str, *, at: int | None = None) -> Run:
+        """A run as it is, or as it was right after an entry of its history:
+        ``at`` is the entry's ``seq``."""
+        path = _wire.path("workflows", run_id)
+        if at is not None:
+            path = _wire.path("workflows", run_id, "history", str(at))
+        return decode(Run, (await self._client._send("GET", path)).json())
+
+    async def history(self, run_id: str, *, after: int | None = None, limit: int | None = None) -> History:
+        """What happened to a run, oldest first, at most ``limit`` entries (100
+        if not given, up to 1000).
+
+        To page, pass the last entry's ``seq`` as ``after``.
+        """
+        path = _wire.path("workflows", run_id, "history")
+        params = {"after": after, "limit": limit}
+        return decode(History, (await self._client._send("GET", path, params=params)).json())
+
+    async def fork(
+        self,
+        run_id: str,
+        from_step: str,
+        input: Mapping[str, Any] | None = None,
+        *,
+        version: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> Run:
+        """Start a new run from a finished one, at a step.
+
+        That step and everything after it run anew. What else had completed,
+        and was not undone, keeps its result. ``input`` has the inputs to
+        change, and ``version`` is another version of the definition.
+        """
+        body = _wire.given(from_step=from_step, input=input, version=version, idempotency_key=idempotency_key)
+        response = await self._client._send(
+            "POST", _wire.path("workflows", run_id, "fork"), json=body, repeatable=bool(idempotency_key)
+        )
+        return replace(decode(Run, response.json()), created=response.status_code == 201)
 
     async def list(
         self, *, workflow: str | None = None, status: str | None = None, limit: int | None = None

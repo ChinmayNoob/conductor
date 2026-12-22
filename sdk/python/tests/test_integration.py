@@ -252,6 +252,42 @@ def test_a_run_that_fails_is_undone(client: Any, name: str) -> None:
     assert run.id in [r.id for r in client.runs.list(workflow=name, status="FAILED")]
 
 
+def test_a_failed_run_goes_on_as_a_fork(client: Any, name: str) -> None:
+    def version(ship: str) -> Workflow:
+        wf = Workflow(name, defaults={"retries": 0})
+        wf.input("to", default="home")
+        made = wf.shell("make", 'echo "by=$RUN" >> "$CONDUCTOR_OUTPUT"', env={"RUN": run_id})
+        wf.shell("ship", ship, after=made)
+        return wf
+
+    client.workflows.apply(version("exit 3"))
+    first = client.runs.wait(client.runs.start(name).id, timeout=30)
+    history = client.runs.history(first.id, limit=1000)
+    assert (history.recording, history.total) == ("full", len(history.entries))
+    assert history.entries[0].text == "the run started"
+    page = client.runs.history(first.id, after=history.entries[0].seq, limit=2)
+    assert page.entries == history.entries[1:3]
+
+    made = next(e for e in history.entries if (e.event, e.step) == ("step.completed", "make"))
+    past = client.runs.get(first.id, at=made.seq)
+    assert (past.status, past.as_of.seq) == ("RUNNING", made.seq)
+    assert (past.step("make").status, past.step("ship").status) == ("COMPLETED", "PENDING")
+    assert [a.status for a in past.step("make").attempts] == ["COMPLETED"]
+    failed = next(e for e in history.entries if e.event == "task.failed")
+    assert (failed.step, failed.attempt, "3" in failed.error) == ("ship", 1, True)
+
+    fixed = client.workflows.apply(version("true"))
+    fork = client.runs.fork(first.id, "ship", {"to": "work"}, version=fixed.version, idempotency_key=name)
+    again = client.runs.fork(first.id, "ship", version=fixed.version, idempotency_key=name)
+    assert (fork.created, again.created, again.id) == (True, False, fork.id)
+    fork = client.runs.wait(fork.id, timeout=30)
+    assert (fork.status, fork.input) == ("COMPLETED", {"to": "work"})
+    assert (fork.forked_from.id, fork.forked_from.step) == (first.id, "ship")
+    assert fork.step("make").inherited_from == first.id
+    assert fork.step("make").outputs == {"by": first.id}
+    assert [f.id for f in client.runs.get(first.id).forks] == [fork.id]
+
+
 def test_items(client: Any, name: str) -> None:
     wf = Workflow(name)
     wf.shell(

@@ -558,7 +558,11 @@ func (a *cli) workflowDefs(ctx context.Context) error {
 	}
 	tw := table("NAME", "VERSION", "STEPS", "UPDATED", "DESCRIPTION")
 	for _, d := range defs {
-		fmt.Fprintf(tw, "%s\t%d\t%d\t%s\t%s\n", d.Name, d.Version, d.Steps,
+		steps := fmt.Sprint(d.Steps)
+		if d.Code != nil {
+			steps = "code" // as many as it turns out to do
+		}
+		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\n", d.Name, d.Version, steps,
 			d.CreatedAt.Local().Format(time.DateTime), truncate(d.Description, 60))
 	}
 	return tw.Flush()
@@ -652,8 +656,16 @@ func (a *cli) workflowWatchCmd(ctx context.Context, args []string) error {
 func (a *cli) workflowWatch(ctx context.Context, id string, logs bool) error {
 	last := ""
 	out := lineWriter{w: os.Stdout}
+	news := codeNews{}
 	wf, err := a.c.WatchWorkflow(ctx, id, client.WatchOptions{
 		Run: func(wf *client.Workflow) {
+			if wf.Code != nil && a.output == "text" {
+				out.endLine()
+				for _, line := range news.of(wf) {
+					fmt.Printf("[%s] %s\n", time.Now().Format(time.TimeOnly), line)
+				}
+				return
+			}
 			if snap := workflowSnapshot(wf); a.output == "text" && snap != last {
 				out.endLine()
 				fmt.Printf("[%s] %s\n", time.Now().Format(time.TimeOnly), snap)
@@ -752,6 +764,9 @@ func (a *cli) printWorkflow(wf *client.Workflow, err error) error {
 	}
 	printRun(wf)
 	printLineage(wf)
+	if wf.Code != nil {
+		return printCode(wf)
+	}
 	if len(wf.Steps) > 0 {
 		fmt.Println()
 		tw := table("STEP", "STATUS", "AFTER", "OUTPUTS")

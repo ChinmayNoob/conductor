@@ -82,7 +82,7 @@ func printTimeline(entries []client.HistoryEntry) error {
 }
 
 func wentWrong(event string) bool {
-	return strings.HasSuffix(event, "failed") || event == "task.retrying"
+	return strings.HasSuffix(event, "failed") || strings.HasSuffix(event, ".retrying")
 }
 
 // sinceStart is a time after the start, like +0.042s or +1h02m03s.
@@ -141,6 +141,9 @@ func (a *cli) printPast(wf *client.Workflow) error {
 	}
 	fmt.Printf("As of:    #%d, %s\n", wf.AsOf.Seq, wf.AsOf.At.Local().Format(time.DateTime+".000"))
 	printRun(wf)
+	if wf.Code != nil {
+		return printCode(wf)
+	}
 	fmt.Println()
 	tw := table("STEP", "STATUS", "ATTEMPT", "TOOK", "RESULT")
 	for _, s := range wf.Steps {

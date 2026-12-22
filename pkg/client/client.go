@@ -416,9 +416,17 @@ type Definition struct {
 	Inputs map[string]WorkflowInput `json:"inputs,omitempty"`
 	// Tool is whether AI tools see the workflow as a tool of its own.
 	Tool bool `json:"tool,omitempty"`
+	// Code is set for a workflow that is a function in somebody's program.
+	Code *CodeSpec `json:"code,omitempty"`
 
 	// Created is false when the uploaded definition matched the latest version.
 	Created bool `json:"-"`
+}
+
+// CodeSpec says where the function of a workflow is.
+type CodeSpec struct {
+	App     string `json:"app"`
+	Version int    `json:"version"`
 }
 
 // WorkflowInput is an input a workflow declares.
@@ -488,10 +496,23 @@ type Workflow struct {
 	ForkedFrom      *ForkOrigin     `json:"forked_from,omitempty"`
 	Forks           []Fork          `json:"forks,omitempty"` // detail view only
 	AsOf            *Moment         `json:"as_of,omitempty"` // set by GetWorkflowAt
+	Code            *CodeState      `json:"code,omitempty"`  // of a workflow that is code; detail view only
 
 	// Created is false when StartWorkflow or ForkWorkflow matched an existing
 	// idempotency key.
 	Created bool `json:"-"`
+}
+
+// CodeState is what a run of code has besides its steps.
+type CodeState struct {
+	App     string `json:"app"`
+	Version int    `json:"version"`
+	Turn    int    `json:"turn"` // counts the times a process took the run
+	// State is running, queued (no process that serves this version has it
+	// yet) or waiting (for a step), or empty once the run has ended.
+	State       string          `json:"state,omitempty"`
+	Result      json.RawMessage `json:"result,omitempty"` // what the function returned, unless it is large
+	ResultBytes int             `json:"result_bytes,omitempty"`
 }
 
 type WorkflowStep struct {
@@ -512,6 +533,14 @@ type WorkflowStep struct {
 	// InheritedFrom is the run that did this step, if a fork took over its
 	// result.
 	InheritedFrom string `json:"inherited_from,omitempty"`
+
+	// Steps of code. They appear as the function comes to them.
+	Kind        string          `json:"kind,omitempty"`     // run, sleep, approval, signal or task
+	Call        string          `json:"call,omitempty"`     // like pack('box-1')
+	Attempt     int             `json:"attempt,omitempty"`  // of a run step's function
+	RetryAt     *time.Time      `json:"retry_at,omitempty"` // when it is called again
+	Result      json.RawMessage `json:"result,omitempty"`   // unless it is large
+	ResultBytes int             `json:"result_bytes,omitempty"`
 
 	// GetWorkflowAt also tells how the step went until then.
 	StartedAt *time.Time    `json:"started_at,omitempty"`
@@ -640,7 +669,7 @@ func (c *Client) CancelWorkflow(ctx context.Context, id string) (*Workflow, erro
 
 // StepWait is what an approval or signal step waits for.
 type StepWait struct {
-	Kind      string     `json:"kind"`              // approval or signal
+	Kind      string     `json:"kind"`              // approval, signal or sleep
 	Message   string     `json:"message,omitempty"` // the question, or the signal's name
 	Deadline  *time.Time `json:"deadline,omitempty"`
 	Waiting   bool       `json:"waiting"`

@@ -240,6 +240,7 @@ th.num { text-align: right; }
 .banner { display: flex; gap: 12px; align-items: flex-start; border-radius: var(--radius); padding: 12px 16px; margin-bottom: 16px; border: 1px solid; }
 .banner.red { border-color: color-mix(in srgb, var(--red) 45%, transparent); background: color-mix(in srgb, var(--red) 9%, var(--panel)); }
 .banner.violet { border-color: color-mix(in srgb, var(--violet) 45%, transparent); background: color-mix(in srgb, var(--violet) 9%, var(--panel)); }
+.banner.amber { border-color: color-mix(in srgb, var(--amber) 50%, transparent); background: color-mix(in srgb, var(--amber) 9%, var(--panel)); }
 .banner .lamp { margin-top: 6px; }
 .banner .title { display: block; font-weight: 650; margin-bottom: 4px; }
 
@@ -262,6 +263,10 @@ th.num { text-align: right; }
 /* Work a fork took over: another run did it. */
 .mimic .section.kept rect:first-of-type { stroke-dasharray: 5 4; }
 .mimic .section { cursor: pointer; }
+/* A step of code appears when the function comes to it. */
+.mimic .section.laid { animation: laid 0.35s ease-out; }
+@keyframes laid { from { opacity: 0; } }
+.mimic-more { margin: 0 0 12px; color: #93a3ab; font: 11px var(--mono); }
 .mimic .section:focus-visible { outline: none; }
 .mimic .section:focus-visible rect { stroke: var(--blue); stroke-width: 2.5; }
 .mimic .section text { fill: #dfe7ea; font: 600 12px var(--mono); letter-spacing: 0.06em; }
@@ -332,6 +337,7 @@ th.num { text-align: right; }
 .mimic-key span, .tape-key span { display: inline-flex; gap: 6px; align-items: center; }
 
 .step-panel .console { margin-top: 8px; max-height: 260px; }
+.step-panel .call { margin: 0 0 14px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px var(--mono); color: var(--ink-soft, inherit); }
 .step-panel h3 { margin: 6px 0 10px; font: 600 16px var(--mono); }
 .step-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .attempts { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
@@ -341,6 +347,7 @@ th.num { text-align: right; }
 /* ---- Forks ---- */
 .lineage { display: grid; gap: 8px; margin: -8px 0 18px; }
 .lineage > div, .lineage .fork { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.lineage .returned { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100ch; }
 .lineage .fork + .fork { padding-left: 10px; border-left: 1px solid var(--rule); }
 .sheet { width: min(520px, calc(100vw - 32px)); padding: 0; border: 1px solid var(--rule); border-radius: 10px; background: var(--panel); color: var(--ink); box-shadow: 0 18px 60px rgba(0, 0, 0, 0.35); }
 .sheet::backdrop { background: rgba(10, 16, 20, 0.55); }
@@ -403,7 +410,7 @@ a.item:hover { outline: 2px solid var(--blue); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lamp.live, .item.live, .mimic .live, .mimic .reverse, .mimic .ring, .writing::after, .turn.writing pre::after { animation: none; }
+  .lamp.live, .item.live, .mimic .live, .mimic .reverse, .mimic .ring, .mimic .section.laid, .writing::after, .turn.writing pre::after { animation: none; }
   .mimic, .mimic .route, .mimic .bulb { transition: none; }
 }
 

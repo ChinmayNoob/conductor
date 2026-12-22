@@ -165,7 +165,7 @@ func (e *Entry) turnText(what string) string {
 	case "completed":
 		return name + "over"
 	case "failed":
-		return name + "its process was lost" + e.reason()
+		return name + "its process was lost" + colon(strings.TrimPrefix(e.Error, "task lost: "))
 	case "requeued":
 		return name + "handed back"
 	case "cancelled":

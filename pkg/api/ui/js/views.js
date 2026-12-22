@@ -428,6 +428,8 @@ export function workflow([id]) {
   const head = h("div", { class: "faint" }, "Loading…");
   const lineage = h("div", {});
   const banner = h("div", {});
+  const code = h("div", {}); // who has the run, if it is a function's
+  const earlier = h("p", { class: "mimic-more", hidden: true });
   const board = h("div", { class: "mimic" });
   const stepPanel = h("div", {});
   const stepsTable = h("div", {});
@@ -449,12 +451,12 @@ export function workflow([id]) {
     board.classList.toggle("past", !!then);
     draw(then || current);
   });
-  board.append(h("div", { class: "mimic-map" }, map.el), tape.el, h("div", { class: "mimic-foot" }, mimic.key(), register.key(), live));
+  board.append(earlier, h("div", { class: "mimic-map" }, map.el), tape.el, h("div", { class: "mimic-foot" }, mimic.key(), register.key(), live));
 
   const pickDefault = (steps) =>
     steps.find((st) => st.status === "FAILED" || st.status === "COMPENSATION_FAILED")?.name ||
     steps.find((st) => st.status === "RUNNING" || st.status === "COMPENSATING")?.name ||
-    steps[0]?.name;
+    (steps[0]?.kind ? steps[steps.length - 1] : steps[0])?.name; // of a function, where it is
 
   const waitPanel = (st) => {
     const w = st.wait;
@@ -465,6 +467,10 @@ export function workflow([id]) {
       await api("POST", `/workflows/${run.id}/steps/${encodeURIComponent(st.name)}/${verb}`, { comment: comment.value });
       toast(verb === "approve" ? "Approved" : "Rejected");
     };
+    if (w.kind === "sleep") {
+      return w.waiting && w.deadline && h("div", { class: "wait" }, h("span", { class: "plate" }, "Sleeping"),
+        h("div", {}, entry ? `Until ${when(w.deadline)}` : `Wakes up ${ago(w.deadline)}, on ${when(w.deadline)}. No process is held meanwhile.`));
+    }
     return h("div", { class: "wait" },
       h("span", { class: "plate" }, w.kind === "approval" ? "Waiting for approval" : "Waiting for signal"),
       h("div", {}, w.message || ""),
@@ -617,6 +623,8 @@ export function workflow([id]) {
       st.depends_on?.length && ["After", h("span", { class: "mono" }, st.depends_on.join(", "))],
       st.task_id && ["Task", h("a", { class: "mono", href: "#/tasks/" + st.task_id }, shortID(st.task_id))],
       st.inherited_from && ["Result of", h("a", { class: "mono", href: "#/workflows/" + st.inherited_from }, "run " + shortID(st.inherited_from))],
+      st.attempt > 1 && ["Attempt", st.attempt],
+      st.retry_at && st.status === "RUNNING" && ["Tries again", when(st.retry_at)],
       st.started_at && ["Took", took(st.started_at, st.ended_at || run.updated_at) + (st.ended_at ? "" : " so far")],
       entry && st.agent && ["Agent", `Turn ${st.agent.turn}, ${st.agent.phase === "act" ? "calling tools" : "thinking"}`],
       st.compensation_task_id && ["Undo task", h("span", {},
@@ -629,7 +637,8 @@ export function workflow([id]) {
         h("div", { class: "step-head" }, h("h3", {}, st.name),
           terminalWorkflow(current.status) && button("Fork from here", () => fork.open(current, st.name), "small")),
         st.error && h("div", { class: "banner red" }, h("span", { class: "lamp red" }),
-          h("div", {}, h("span", { class: "title" }, "Why it failed"), h("span", { class: "mono" }, st.error))),
+          h("div", {}, h("span", { class: "title" }, st.status === "FAILED" ? "Why it failed" : "The last failure"), h("span", { class: "mono" }, st.error))),
+        st.call && h("pre", { class: "call" }, st.call),
         h("dl", { class: "facts" }, facts.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))),
         waitPanel(st),
         attempts(st),
@@ -637,8 +646,35 @@ export function workflow([id]) {
         itemsEl,
         outputs.length > 0 && h("div", { style: "margin-top:14px" }, h("span", { class: "plate" }, "Outputs"),
           h("div", { class: "outputs", style: "margin-top:8px" }, outputs.map(([k, v]) => h("code", {}, `${k}=${v.length > 600 ? v.slice(0, 600) + "…" : v}`)))),
+        st.kind && resultOf(st),
         outputEl)));
     drawOutput();
+  };
+
+  // resultOf shows what a function got back, as JSON.
+  const resultOf = (x) => {
+    if (x.result === undefined && !x.result_bytes) return null;
+    const text = x.result === undefined ? `${x.result_bytes} bytes, too large to show here` : JSON.stringify(x.result, null, 2);
+    return h("div", { style: "margin-top:14px" }, h("span", { class: "plate" }, "Result"), h("pre", { class: "console", tabindex: "0" }, text));
+  };
+
+  // drawCode says who has a run that is a function's. When nobody does, that
+  // is what somebody has to know: which program to start.
+  const drawCode = (w) => {
+    const c = w.code;
+    if (!c) return replace(code);
+    const which = h("span", { class: "mono" }, `${c.app} v${c.version}`);
+    const turn = `turn ${c.turn}`;
+    if (c.state === "queued") {
+      return replace(code, h("div", { class: "banner amber" }, h("span", { class: "lamp amber" }),
+        h("div", {}, h("span", { class: "title" }, "Waits for a process"),
+          h("div", {}, "It goes on as soon as a process that serves ", which, " has a slot free."))));
+    }
+    const state = { running: `a process is at it, ${turn}`, waiting: `holds no process while it waits, after ${turn}` }[c.state] ||
+      `took ${c.turn} ${c.turn === 1 ? "turn" : "turns"}`;
+    replace(code, h("div", { class: "lineage" }, h("div", {}, h("span", { class: "plate" }, "Code"), which, h("span", { class: "soft" }, state)),
+      (c.result !== undefined || c.result_bytes > 0) && h("div", {}, h("span", { class: "plate" }, "Returned"),
+        h("span", { class: "mono returned" }, c.result === undefined ? `${c.result_bytes} bytes` : JSON.stringify(c.result)))));
   };
 
   // attempts lists a step's tries, once there was more to it than one that
@@ -671,7 +707,12 @@ export function workflow([id]) {
     } catch { /* the step panel works without it */ }
   };
 
-  const drawBoard = () => map.update(run.steps, selected, (st) => (entry ? "" : wrote(st).pop()?.text || ""));
+  const drawBoard = () => {
+    const drawn = run.code ? mimic.lastOf(run.steps) : run.steps;
+    earlier.hidden = drawn.length === run.steps.length;
+    earlier.textContent = `${run.steps.length - drawn.length} earlier steps are in the list below.`;
+    map.update(drawn, selected, (st) => (entry ? "" : wrote(st).pop()?.text || ""), !!run.code);
+  };
 
   const diagnose = (w) => {
     const failed = w.steps.filter((st) => st.status === "FAILED");
@@ -687,13 +728,14 @@ export function workflow([id]) {
     }
     if (w.status === "COMPLETED" || w.status === "RUNNING") return null;
     const lines = [];
-    for (const st of failed) lines.push(h("div", {}, "Step ", h("strong", { class: "mono" }, st.name), " failed: ", h("span", { class: "mono" }, st.error || w.error_message || "no error recorded")));
-    if (!failed.length && w.error_message) lines.push(h("div", { class: "mono" }, w.error_message));
+    // A function may have caught the failure of a step, and failed of another.
+    if (!w.code) for (const st of failed) lines.push(h("div", {}, "Step ", h("strong", { class: "mono" }, st.name), " failed: ", h("span", { class: "mono" }, st.error || w.error_message || "no error recorded")));
+    if ((!failed.length || w.code) && w.error_message) lines.push(h("div", { class: "mono" }, w.error_message));
     if (undone.length) lines.push(h("div", {}, "Undone (compensated): ", h("span", { class: "mono" }, undone.join(", "))));
     if (undoing.length) lines.push(h("div", {}, "Undoing now: ", h("span", { class: "mono" }, undoing.join(", "))));
     if (stuck.length) lines.push(h("div", {}, "Undo failed, needs a person: ", h("strong", { class: "mono" }, stuck.join(", "))));
     if (!undone.length && !undoing.length && !stuck.length && w.status !== "CANCELLED") lines.push(h("div", { class: "soft" }, "Nothing had to be undone."));
-    const color = stuck.length || failed.length ? "red" : "violet";
+    const color = stuck.length || failed.length || (w.code && w.status === "FAILED") ? "red" : "violet";
     const title = { FAILED: "This run failed", COMPENSATING: "This run is being undone", CANCELLED: "This run was cancelled" }[w.status] || w.status;
     return h("div", { class: "banner " + color }, h("span", { class: `lamp ${color}${w.status === "COMPENSATING" ? " live" : ""}` }),
       h("div", {}, h("span", { class: "title" }, title), lines));
@@ -713,10 +755,11 @@ export function workflow([id]) {
         terminalWorkflow(w.status) && button("Fork…", () => fork.open(w, selected)),
         !terminalWorkflow(w.status) && button("Cancel run", async () => {
           await api("POST", `/workflows/${w.id}/cancel`);
-          toast("Cancelling: completed steps will be undone");
+          toast(w.code ? "Cancelling: the steps that have an undo will be undone" : "Cancelling: completed steps will be undone");
         }, "danger"))));
     replace(lineage, kin(w));
     replace(banner, diagnose(w));
+    drawCode(w);
     if (!entry) draw(w);
     tape.read().then(() => { if (terminalWorkflow(w.status)) recall(); });
   };
@@ -760,6 +803,7 @@ export function workflow([id]) {
     if (!picked) selected = entry?.step || pickDefault(w.steps);
     if (!selected || !w.steps.some((st) => st.name === selected)) selected = pickDefault(w.steps);
     select(selected);
+    if (w.code) return replace(stepsTable, functionSteps(w.steps));
     replace(stepsTable, table([
       { label: "Step", cell: (st) => h("span", { class: "mono" }, st.name) },
       { label: "Status", cell: (st) => statusEl(st.status) },
@@ -767,6 +811,18 @@ export function workflow([id]) {
       { label: "Undo", cell: (st) => st.compensation_task_id ? statusEl(st.compensation_task_status) : "–" },
       { label: "Error", cls: "cmd", cell: (st) => h("span", { class: "mono soft" }, st.error || "") },
     ], w.steps));
+  };
+
+  // functionSteps lists what a function did, the latest first.
+  const functionSteps = (steps) => {
+    const rows = steps.slice(-500).reverse();
+    return [table([
+      { label: "Step", cell: (st) => h("span", { class: "mono" }, st.name) },
+      { label: "Status", cell: (st) => statusEl(st.status) },
+      { label: "Call", cls: "cmd", cell: (st) => h("span", { class: "mono soft" }, st.call || "") },
+      { label: "Result", cls: "cmd", cell: (st) => h("span", { class: "mono soft" }, st.error || (st.result === undefined ? "" : JSON.stringify(st.result))) },
+    ], rows, { empty: "The function hasn't come to a step yet.", onRow: (st) => { picked = true; select(st.name); } }),
+      steps.length > rows.length && h("p", { class: "faint" }, `The last ${rows.length} of ${steps.length} steps.`)];
   };
 
   const hear = (o) => {
@@ -778,7 +834,7 @@ export function workflow([id]) {
     if (o.step === selected) drawOutput();
   };
 
-  const el = h("div", {}, head, lineage, banner, board, h("div", { class: "grid cols-2", style: "margin-top:16px" }, stepPanel, panel("All steps", stepsTable)));
+  const el = h("div", {}, head, lineage, code, banner, board, h("div", { class: "grid cols-2", style: "margin-top:16px" }, stepPanel, panel("All steps", stepsTable)));
   const unfollow = followEvents(`/workflows/${id}/events`, {
     onOpen: () => { said = new Map(); }, // running tasks are told from their start
     onEvent: (name, data) => {

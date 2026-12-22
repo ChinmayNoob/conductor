@@ -18,6 +18,9 @@
       <dt>Can a workflow branch on a condition, or loop?</dt>
       <dd>Not today: a workflow is a DAG, and every step runs once its dependencies complete. A step can decide to do nothing (exit 0) based on an earlier step's output, and an <code>agent</code> step loops by design. Conditional steps are a candidate for a future release.</dd>
 
+      <dt>A run failed at its last step. Do I have to start over?</dt>
+      <dd>No. Fix the cause and <a href="{{link:workflows#fork}}">fork the run</a> from that step, with a new version of the workflow or other inputs if needed. Steps whose work still stands aren't repeated; those that were compensated are done again.</dd>
+
       <dt>How long can a task run?</dt>
       <dd>As long as its <code>timeout</code> allows. For long tasks, size the workers' shutdown timeout to them, or accept that a deploy or scale-down retries them elsewhere; make them resumable if that matters.</dd>
 

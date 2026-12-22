@@ -133,6 +133,10 @@ stateDiagram-v2
     <h2 id="live">How a run is followed live</h2>
     <p>Runs are written by the leader and watched through any API replica, so something has to carry the news. Postgres could announce every change with a <code>NOTIFY</code>, but notifying transactions commit one at a time, which would slow down all workflows for the sake of the few being watched. Instead, the API checks a watched run about three times a second with one query, a digest of its state read through indexes, and loads the run only when the digest changed. A run nobody watches costs nothing. Output isn't in Postgres while a task runs: the API asks the leader, which asks the worker that runs it, exactly as for <code>task logs -f</code>.</p>
 
+    <h2 id="history">How a run's past is kept</h2>
+    <p>Triggers on the tables of runs, steps, items, tasks and agents add an entry to <code>workflow_history</code> for every change, in the same transaction, so the history can't disagree with the state and no code can forget to write it. An entry says what the thing is like from then on. To show a run as it was, the API folds the entries up to that moment with one pure function: the last entry about each step and task wins. Tasks outside of runs cost no entry, only a look at a condition.</p>
+    <p>A <a href="{{link:workflows#fork}}">fork</a> is an ordinary run of which some steps begin as completed, with a copy of the original's outputs. The reconciler then goes on from there as it would after a restart, and leaves those steps alone when it undoes a failed fork.</p>
+
     <h2 id="data">What Postgres holds</h2>
     <div class="table-wrap"><table>
       <thead><tr><th>Table</th><th>Holds</th></tr></thead>
@@ -141,6 +145,7 @@ stateDiagram-v2
         <tr><td><code>task_attempts</code></td><td>Earlier attempts of retried tasks: worker, timing, error, output</td></tr>
         <tr><td><code>workflow_definitions</code></td><td>Versioned definitions, per namespace</td></tr>
         <tr><td><code>workflows</code>, <code>workflow_steps</code></td><td>Runs with their definition snapshot, and per-step status, task, outputs and waits</td></tr>
+        <tr><td><code>workflow_history</code></td><td>Every change of every run, append-only</td></tr>
         <tr><td><code>schedules</code></td><td>Cron, time zone, misfire policy, target, next and last run</td></tr>
         <tr><td><code>webhooks</code>, <code>webhook_deliveries</code></td><td>Who may send events, their secrets, and the latest events with their payloads</td></tr>
         <tr><td><code>queues</code>, <code>namespaces</code></td><td>Limits and quotas</td></tr>
@@ -157,5 +162,6 @@ stateDiagram-v2
       <li><strong>A dashboard of plain JavaScript modules</strong> embedded in the binary (ADR 0002): no build step, nothing to deploy separately.</li>
       <li><strong>AI calls are ordinary tasks</strong> (ADR 0003): they inherit retries, limits, cancellation and tracing.</li>
       <li><strong>Kubernetes as a home, not a dependency</strong> (ADR 0004): task pods through a small REST client, autoscaling from a SQL function, an operator that only uses the HTTP API.</li>
+      <li><strong>Triggers write a run's history</strong> (ADR 0006), and a fork keeps only work that still stands and never undoes the original's.</li>
     </ul>
     <p>The records are in <code>docs/adr</code> in the repository; <code>DEVLOG.md</code> tells the story of each phase with diagrams.</p>

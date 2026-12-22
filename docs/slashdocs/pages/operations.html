@@ -109,11 +109,12 @@ conductorctl workers           # every worker: address, labels, slots, running, 
     <h2 id="retention">Deleting old work</h2>
     <p>By default Conductor keeps every task and workflow run, so the database keeps growing. Set <code>CONDUCTOR_RETENTION</code> on the coordinators (<code>coordinator.retention</code> in the Helm chart) to delete them a while after they finish, for example <code>30d</code> or <code>720h</code>. Every minute the leader deletes what has become too old, in small batches.</p>
     <ul>
-      <li>A run goes as a whole, with its steps, tasks, signals and agent conversations. Unfinished work is never deleted, however old.</li>
+      <li>A run goes as a whole, with its steps, tasks, signals, agent conversations and <a href="{{link:workflows#history}}">history</a>. Forks of it stay, and stand on their own. Unfinished work is never deleted, however old.</li>
       <li>Dead-lettered tasks go too, so requeue the ones you still need in time.</li>
       <li>An idempotency key is forgotten with its task or run: using it again starts new work.</li>
       <li>The minimum is <code>24h</code>, because daily model budgets add up what the day's tasks spent.</li>
       <li>Turning it on deletes everything that is already too old, and there is no undo: take a backup first if you may want it back.</li>
+      <li>The history of runs takes about 1.3 KB for each of their tasks, more if they are retried. Plain tasks have none.</li>
       <li><code>conductor_pruned_total</code> counts what was deleted. Postgres reuses the freed space for new rows but doesn't shrink its files.</li>
     </ul>
 

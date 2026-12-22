@@ -7,6 +7,7 @@
 Run shell commands, HTTP calls and containers across a cluster of workers, with:
 - retries with exponential back-off, timeouts and cancellation
 - **DAG workflows** that undo completed steps when a later one fails (sagas)
+- **time travel**: see what a run looked like at any moment, and branch a new run off from one of its steps
 - **cron schedules**, and **webhooks** that start a workflow when something happens on GitHub, Stripe or elsewhere
 - queues with concurrency and rate limits, and label-based routing
 - namespaces with quotas
@@ -169,6 +170,40 @@ conductorctl workflow cancel <id>                   # cancel running steps, comp
 
 Bundled examples: `trip_booking`, `trip_booking_fail`, `trip_booking_slow`, `order_pipeline`, `invoice_run` (one step per item of a list), `release_service`, `repo_guide` (an agent with MCP tools) and `issue_triage` (started by GitHub) (in [examples/workflows](examples/workflows)).
 
+### Going back in a run, and forking it
+
+Every change of a run is recorded, in the transaction that makes it: each step, each item of a list, each attempt of a task with its worker and its error, every decision and every undo. So a run can be looked at as it was at any moment, long after it failed.
+
+```bash
+conductorctl workflow history <id>            # what happened, in order; ! marks failures and retries
+conductorctl workflow get <id> -at 16         # the run as it was right after entry 16
+```
+
+```
+  #14  +0.517s   charge_card: attempt 1 started on worker 1881085554
+  #15  +0.521s   reserve_stock: attempt 1 started on worker 2506273064
+  #16  +0.922s ! charge_card: attempt 1 failed and will be retried: exit status 75
+  #17  +1.023s   reserve_stock: attempt 1 completed
+```
+
+In the dashboard the same history is a tape under the run's diagram: move along it with the pointer or the arrow keys, or play it.
+
+Once the cause is fixed, don't start over. **Fork** the run from the step that failed:
+
+```bash
+conductorctl workflow fork <id> -from ship                             # the same again
+conductorctl workflow fork <id> -from ship -input '{"country":"NL"}'   # with another input
+conductorctl workflow fork <id> -from ship -version 4 -wait            # with a fixed definition
+```
+
+- The chosen step and all that follows run anew. Every other step that had completed keeps its result and doesn't run again.
+- What the original run **undid is done again**, since its results no longer stand.
+- If the fork fails, it undoes only its own work, **never what it took over** from the original.
+- Kept steps must fit: if one used an input you change, or does something else in the other version, the fork is refused and says which step to start from.
+- Only finished runs can be forked. Original and fork link to each other, and the fork lives on if the original is deleted.
+
+Runs that had finished before you upgraded to this version have no history, but can be forked. Design notes: [ADR 0006](docs/adr/0006-time-travel.md).
+
 ## AI steps
 
 Models are slow, flaky and billed by the token, which is what durable workflows are good at. Set `OPENAI_API_KEY` (or `CONDUCTOR_LLM_BASE_URL` for Ollama, vLLM, LiteLLM or Azure) and workers can run:
@@ -229,6 +264,7 @@ claude mcp add --transport http conductor http://localhost:8081/mcp --header "Au
 Then ask for things in your own words: "release checkout 1.4.2", "why did last night's run fail?". A workflow with `tool: true` becomes a tool of its own, with its inputs as arguments (see [release_service.yaml](examples/workflows/release_service.yaml)); the others are started by name. For tools that only start local programs, `conductorctl mcp` does the same over stdin and stdout.
 
 - **Long runs don't block.** With clients that support MCP's [Tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview), such as Claude Code, a run is returned as a task at once and followed until it ends. The task is the run itself, so it outlives a restart of the client, the API or the leader.
+- **"Why did it fail?"** A model can read a run's history and look at the run as it was at any point of it. Forking is left to people.
 - **People approve, models don't.** When a run reaches an `approval` step, the client asks the person using it. There is no tool that approves.
 - **The key is the limit.** A tool can do what its key can do, in its namespace: start, follow and cancel runs of workflows that people wrote. It can't define workflows or run commands.
 
@@ -284,7 +320,7 @@ Every `/v1` route needs `Authorization: Bearer <api key>`. Admin keys may add `X
 |---|---|
 | Tasks | `POST /v1/tasks` · `GET /v1/tasks?status=&queue=&q=&before=` · `GET /v1/tasks/{id}` · `GET /v1/tasks/{id}/logs?follow=true` · `GET /v1/tasks/{id}/attempts` · `POST /v1/tasks/{id}/cancel` · `POST /v1/tasks/{id}/requeue` · `GET /v1/dead-letter` · `GET /v1/stats` · `GET /v1/stats/timeline` |
 | Definitions | `PUT /v1/workflow-definitions` (YAML or JSON body) · `GET /v1/workflow-definitions` · `GET /v1/workflow-definitions/{name}?version=&format=yaml` |
-| Runs | `POST /v1/workflows` · `GET /v1/workflows` · `GET /v1/workflows/{id}` · `GET /v1/workflows/{id}/events` · `POST /v1/workflows/{id}/cancel` |
+| Runs | `POST /v1/workflows` · `GET /v1/workflows` · `GET /v1/workflows/{id}` · `GET /v1/workflows/{id}/events` · `GET /v1/workflows/{id}/history?after=&limit=` · `GET /v1/workflows/{id}/history/{seq}` (the run as it was) · `GET /v1/workflows/{id}/steps/{step}/items?at=` · `POST /v1/workflows/{id}/fork` · `POST /v1/workflows/{id}/cancel` |
 | Schedules | `POST /v1/schedules` · `GET /v1/schedules` · `GET`/`DELETE /v1/schedules/{name}` · `POST /v1/schedules/{name}/{pause,resume,trigger}` |
 | Webhooks | `POST /v1/webhooks` · `GET /v1/webhooks` · `GET`/`PUT`/`DELETE /v1/webhooks/{name}` · `POST /v1/webhooks/{name}/{pause,resume}` · `GET /v1/webhooks/{name}/events` · `GET /v1/webhooks/{name}/events/{id}` · `POST /v1/webhooks/{name}/events/{id}/replay` · `POST /hooks/{namespace}/{name}` (for the sender: signed, no key) |
 | Queues | `GET /v1/queues` · `PUT`/`DELETE /v1/queues/{name}` |
@@ -325,7 +361,7 @@ with Client() as client:                        # CONDUCTOR_URL and CONDUCTOR_AP
 
 ## Dashboard and observability
 
-**Dashboard** at `/ui` (`/` redirects there), built into the binary. Sign in with an API key; it acts with that key's permissions. It shows what is running and waiting, every task with its attempts and live output, workflow runs drawn as a diagram that moves as the steps do, with their output and an agent's answer as it is written, and shows which step failed and what was undone, approvals waiting for a decision, agent conversations, and workers, schedules and the dead-letter queue. You can cancel, requeue, pause or resume queues and schedules, and run schedules now. Design notes: [ADR 0002](docs/adr/0002-dashboard-stack.md).
+**Dashboard** at `/ui` (`/` redirects there), built into the binary. Sign in with an API key; it acts with that key's permissions. It shows what is running and waiting, every task with its attempts and live output, workflow runs drawn as a diagram that moves as the steps do, with their output and an agent's answer as it is written, and shows which step failed and what was undone, approvals waiting for a decision, agent conversations, and workers, schedules and the dead-letter queue. A tape under the diagram takes a run back to any moment. You can cancel, fork, requeue, pause or resume queues and schedules, and run schedules now. Design notes: [ADR 0002](docs/adr/0002-dashboard-stack.md).
 
 ![A workflow run in the dashboard, live: an agent writes its answer, a list is worked through, the last step fails and the first is undone](docs/images/dashboard-live.gif)
 

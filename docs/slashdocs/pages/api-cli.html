@@ -51,6 +51,10 @@ curl -s -H "Authorization: Bearer $CONDUCTOR_API_KEY" \
         <tr><td><code>GET /v1/workflows</code></td><td>List runs; <code>status</code>, <code>workflow</code>, <code>limit</code></td></tr>
         <tr><td><code>GET /v1/workflows/{id}</code></td><td>A run with every step, outputs, waits and model spend</td></tr>
         <tr><td><code>GET /v1/workflows/{id}/events</code></td><td>The same, <a href="#live">live</a>: its state after every change, and what its tasks write</td></tr>
+        <tr><td><code>GET /v1/workflows/{id}/history</code></td><td>What happened to it, <a href="#history">in order</a>; <code>after</code>, <code>limit</code></td></tr>
+        <tr><td><code>GET /v1/workflows/{id}/history/{seq}</code></td><td>The run as it was right after that entry</td></tr>
+        <tr><td><code>GET /v1/workflows/{id}/steps/{step}/items</code></td><td>The items of a <code>for_each</code> step; <code>?at={seq}</code> as they were</td></tr>
+        <tr><td><code>POST /v1/workflows/{id}/fork</code></td><td>Start a new run <a href="#history">from a step</a> of a finished one</td></tr>
         <tr><td><code>POST /v1/workflows/{id}/cancel</code></td><td>Cancel running steps and compensate</td></tr>
         <tr><td><code>POST /v1/workflows/{id}/steps/{step}/approve</code>, <code>…/reject</code></td><td>Decide an approval step; body <code>{"comment": "..."}</code></td></tr>
         <tr><td><code>POST /v1/workflows/{id}/signals/{name}</code></td><td>Send a signal; the JSON body becomes the step's outputs</td></tr>
@@ -74,6 +78,25 @@ data: {"step":"research","task_id":"…","attempt":1,"turn":2,"role":"llm","offs
       <li><strong>Connect again</strong> if the stream ends before the run does: the API closes it when it restarts, and after 15 minutes. The new stream begins with the state now, what running tasks have written so far, and what ended in the last ten seconds. <code>offset</code> (in bytes, within the attempt) shows what you have already.</li>
     </ul>
     <p>The dashboard, <code>conductorctl workflow watch</code> and the Go client's <code>WatchWorkflow</code> all use this stream. A proxy in between must not buffer it; nginx is told so by a header.</p>
+
+    <h3 id="history">A run's past, and forks</h3>
+<pre><code>GET /v1/workflows/{id}/history?after=0&amp;limit=100
+
+{"recording": "full", "total": 90, "entries": [
+  {"seq": 412, "at": "…", "event": "task.retrying", "step": "charge_card", "task_id": "…", "attempt": 1,
+   "text": "charge_card: attempt 1 failed and will be retried: exit status 75", "error": "exit status 75"}, …]}
+
+GET /v1/workflows/{id}/history/412        # the run as it was, with "as_of": {"seq": 412, "at": "…"}
+
+POST /v1/workflows/{id}/fork
+{"from_step": "ship", "version": 0, "input": {"country": "NL"}, "idempotency_key": "…"}</code></pre>
+    <ul>
+      <li>For the next page, pass the last entry's <code>seq</code> as <code>after</code>; a page has at most 1,000. Numbers have gaps. In a run that is going on, a change can appear just after a later one was read: if you have fewer entries than <code>total</code>, read again from the start.</li>
+      <li><code>recording</code> is <code>partial</code> for a run that was going on when Conductor began to record history, and <code>none</code> for one that had finished.</li>
+      <li>A run in the past has the shape it has now. Its steps also have <code>started_at</code>, <code>ended_at</code> and their <code>attempts</code> so far.</li>
+      <li>A fork answers <code>201</code>, or <code>200</code> if its idempotency key was used before. It is refused with <code>409</code> if the run hasn't finished, and with <code>400</code> and the reason if a kept step doesn't fit. All fields but <code>from_step</code> are optional, and <code>input</code> has only the values to change. See <a href="{{link:workflows#fork}}">how forks work</a>.</li>
+      <li>Runs show their origin as <code>forked_from</code> and their own forks as <code>forks</code>; a step that was taken over has <code>inherited_from</code>.</li>
+    </ul>
 
     <h2 id="schedules">Schedules, webhooks, queues and the assistant</h2>
     <div class="table-wrap"><table>
@@ -126,8 +149,12 @@ conductorctl workflow apply -f file.yaml
 conductorctl workflow defs
 conductorctl workflow show NAME [-version N]
 conductorctl workflow start NAME [-input JSON] [-version N] [-key K] [-wait]
-conductorctl workflow get|cancel ID
+conductorctl workflow get ID [-at N]
+conductorctl workflow cancel ID
 conductorctl workflow watch [-logs] ID
+conductorctl workflow items ID STEP [-at N]
+conductorctl workflow history ID [-step S]
+conductorctl workflow fork ID -from STEP [-version N] [-input JSON] [-key K] [-wait]
 conductorctl workflow approve|reject ID STEP [-comment C]
 conductorctl workflow signal ID NAME [-data JSON]
 conductorctl workflow list [-limit N]
@@ -187,7 +214,7 @@ fmt.Println(wf.Status, wf.Step("charge_card").Outputs["charge"])
 
 // Another namespace (admin keys).
 teamA := c.WithNamespace("team-a")</code></pre>
-    <p>Errors from the API are <code>*client.APIError</code> values with the status code; <code>client.IsNotFound(err)</code> and <code>client.StatusCode(err)</code> test them. Other methods cover definitions (<code>ApplyDefinition</code>), approvals and signals (<code>ApproveStep</code>, <code>Signal</code>), schedules (<code>CreateSchedule</code>, <code>PutSchedule</code>), queues, workers, namespaces and API keys.</p>
+    <p>Errors from the API are <code>*client.APIError</code> values with the status code; <code>client.IsNotFound(err)</code> and <code>client.StatusCode(err)</code> test them. Other methods cover definitions (<code>ApplyDefinition</code>), approvals and signals (<code>ApproveStep</code>, <code>Signal</code>), a run's past (<code>WorkflowHistory</code>, <code>GetWorkflowAt</code>) and forks (<code>ForkWorkflow</code>), schedules (<code>CreateSchedule</code>, <code>PutSchedule</code>), queues, workers, namespaces and API keys.</p>
 
     <h2 id="python">Python SDK</h2>
     <p>The <code>conductor_client</code> package in <code>sdk/python</code> has a synchronous <code>Client</code> and an <code>AsyncClient</code> with the same methods, for Python 3.10 and later. Install it from a clone with <code>pip install ./sdk/python</code>; it isn't on PyPI yet. Both read <code>CONDUCTOR_URL</code> and <code>CONDUCTOR_API_KEY</code>.</p>
@@ -198,14 +225,14 @@ with Client() as client:
     for event in client.runs.follow(run.id):
         if isinstance(event, TaskOutput):
             print(event.text, end="")</code></pre>
-    <p>Refusals by the server are <code>APIError</code> exceptions with <code>status_code</code> and <code>message</code>. When the server is away, reads and requests with an idempotency key are repeated, nothing else. <code>runs.follow(run_id)</code> yields the run after every change and its tasks' output as it is written, and connects again when the connection breaks. Administrative routes are reached with <code>client.request("GET", "/v1/workers")</code>. Workflows can be <a href="{{link:workflows#python}}">written in Python</a> too, and there is a helper for <a href="{{link:task-types#python}}">scripts that run as tasks</a>.</p>
+    <p>Refusals by the server are <code>APIError</code> exceptions with <code>status_code</code> and <code>message</code>. When the server is away, reads and requests with an idempotency key are repeated, nothing else. <code>runs.follow(run_id)</code> yields the run after every change and its tasks' output as it is written, and connects again when the connection breaks. <code>runs.history(run_id)</code> returns what happened, <code>runs.get(run_id, at=seq)</code> the run as it was, and <code>runs.fork(run_id, "ship", {"country": "NL"})</code> starts a new run from a step. Administrative routes are reached with <code>client.request("GET", "/v1/workers")</code>. Workflows can be <a href="{{link:workflows#python}}">written in Python</a> too, and there is a helper for <a href="{{link:task-types#python}}">scripts that run as tasks</a>.</p>
 
     <h2 id="dashboard">The dashboard</h2>
     <p>The API serves a web dashboard at <code>/ui/</code> (<code>/</code> redirects there), built into the binary. Sign in with an API key; it acts with that key's permissions, and admin keys can switch namespaces. Pages:</p>
     <ul>
       <li><strong>Overview:</strong> waiting and running work, the last hour's outcomes, queues, recent failures, active runs.</li>
       <li><strong>Tasks</strong> and a task's page: search and filter, every attempt, live output, outputs, the assistant's explanation of a failure.</li>
-      <li><strong>Workflow runs:</strong> a diagram of the run that changes as its steps do, with the last words each running step wrote under it, and an agent's answer as the model writes it; the failed step, why, and what was compensated, in one banner; approvals and signals; agent conversations and model spend.</li>
+      <li><strong>Workflow runs:</strong> a diagram of the run that changes as its steps do, with the last words each running step wrote under it, and an agent's answer as the model writes it; the failed step, why, and what was compensated, in one banner; approvals and signals; agent conversations and model spend; a tape that takes the run <a href="{{link:workflows#history}}">back to any moment</a>.</li>
       <li><strong>Approvals, workers, schedules, webhooks with what they received, queues, the dead-letter queue</strong>, and an <strong>assistant</strong> page for questions and drafted workflows.</li>
     </ul>
-    <p>Actions: cancel tasks and runs, requeue from the dead-letter queue, pause or resume queues, schedules and webhooks, run a schedule now, replay a webhook's event, approve or reject, send a signal.</p>
+    <p>Actions: cancel tasks and runs, fork a finished run, requeue from the dead-letter queue, pause or resume queues, schedules and webhooks, run a schedule now, replay a webhook's event, approve or reject, send a signal.</p>

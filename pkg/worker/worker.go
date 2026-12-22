@@ -97,7 +97,7 @@ type Options struct {
 	// Kube enables Kubernetes tasks, if the worker runs in a cluster.
 	Kube *KubeOptions
 	// Types limits the task types the worker runs (shell, http, container,
-	// k8s, llm); empty means every type it can. A worker holding Kubernetes
+	// k8s, llm, mcp); empty means every type it can. A worker holding Kubernetes
 	// credentials should run only k8s tasks: shell tasks run as the
 	// worker's user and could read them.
 	Types []string
@@ -137,6 +137,9 @@ func NewServer(opts Options) *Server {
 	}
 	if runs("http") {
 		s.labels[LabelHTTP] = "true"
+	}
+	if runs("mcp") {
+		s.labels[LabelMCP] = "true"
 	}
 	if !runs("llm") {
 		s.llm = nil
@@ -241,11 +244,12 @@ type heldTask struct {
 type runningTask struct {
 	cancel  context.CancelCauseFunc
 	attempt int32
-	out     *cappedBuffer // shell output, readable while it runs
+	out     *cappedBuffer // readable while it runs
 }
 
-// GetTaskOutput returns a running task's output so far. Only shell tasks
-// produce output while running; the others report it when they finish.
+// GetTaskOutput returns a running task's output so far. Shell and
+// Kubernetes tasks produce output while running, and language models answer
+// word by word; the others report their output when they finish.
 func (s *Server) GetTaskOutput(_ context.Context, req *grpcapi.TaskOutputRequest) (*grpcapi.TaskOutputResponse, error) {
 	s.mu.Lock()
 	rt, ok := s.running[req.TaskId]
@@ -293,8 +297,8 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 		env = make(map[string]string)
 	}
 	env["CONDUCTOR_TASK_ID"] = task.TaskId
-	// A unique number per dispatch: use TASK_ID + ATTEMPT to de-duplicate
-	// side effects, since a task can run more than once.
+	// A unique number per dispatch. (To de-duplicate side effects, the task's
+	// ID is the key: it stays the same when the task runs again.)
 	env["CONDUCTOR_ATTEMPT"] = strconv.Itoa(int(task.Attempt))
 	env["CONDUCTOR_RETRY"] = strconv.Itoa(int(task.RetryCount))
 	// User code can continue the trace (W3C Trace Context).
@@ -317,7 +321,9 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 	case "k8s":
 		res.output, res.outputs, err = s.kube.run(ctx, task.TaskId, task.Attempt, task.SpecJson, env, timeout, s.outputOf(task.TaskId))
 	case "llm":
-		res, err = s.runLLM(ctx, task.SpecJson, timeout)
+		res, err = s.runLLM(ctx, task.SpecJson, timeout, s.outputOf(task.TaskId))
+	case "mcp":
+		res, err = s.runMCP(ctx, task.TaskId, task.SpecJson, taskEnv(s.env, env), timeout)
 	default:
 		err = fmt.Errorf("unknown task type %q", task.Type)
 	}

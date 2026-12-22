@@ -7,7 +7,8 @@
 Run shell commands, HTTP calls and containers across a cluster of workers, with:
 - retries with exponential back-off, timeouts and cancellation
 - **DAG workflows** that undo completed steps when a later one fails (sagas)
-- **cron schedules**, queues with concurrency and rate limits, and label-based routing
+- **cron schedules**, and **webhooks** that start a workflow when something happens on GitHub, Stripe or elsewhere
+- queues with concurrency and rate limits, and label-based routing
 - namespaces with quotas
 - **AI steps**: model calls with token budgets, human approvals, and agents that survive a crash without repeating finished tool calls
 - a **web dashboard**, Prometheus metrics, OpenTelemetry tracing and live task output
@@ -51,7 +52,7 @@ All three are subcommands of one binary, `conductor`, shipped as one Docker imag
 
 ## Quickstart
 
-**With Docker Compose** (Docker and Go 1.24+):
+**With Docker Compose** (Docker and Go 1.26+):
 
 ```bash
 git clone https://github.com/ChinmayNoob/conductor.git && cd conductor
@@ -162,10 +163,11 @@ conductorctl workflow cancel <id>                   # cancel running steps, comp
 - **Inputs** are exposed as `INPUT_<NAME>` environment variables. Declared inputs can be `required` or have a `default`.
 - **Expressions** `${{ inputs.x }}`, `${{ steps.s.outputs.k }}` and `${{ workflow.id }}` may be used in `env`, HTTP fields and container commands, but **never in `run`**. Values reach shell commands only through environment variables, so inputs can't be interpreted as shell code.
 - A compensation sees its own step's outputs as `OUTPUT_<KEY>`. It can be a string (a shell command) or a full action (`type: http`, …).
+- `for_each` runs a step once per item of a list (up to 1,000), at most `max_parallel` at a time. The item arrives as `$ITEM` or `${{ item }}`, and each output becomes a list. Every item is retried on its own; if one fails for good, those already done are undone. `max_failures` tolerates some.
 - Steps take `retries`, `retry_delay`, `timeout`, `priority`, `queue` and `labels`, and `defaults:` sets them for every step.
 - Each run keeps a snapshot of the definition version it started with, so editing a workflow never affects runs in flight.
 
-Bundled examples: `trip_booking`, `trip_booking_fail`, `trip_booking_slow` and `order_pipeline` (in [examples/workflows](examples/workflows)).
+Bundled examples: `trip_booking`, `trip_booking_fail`, `trip_booking_slow`, `order_pipeline`, `invoice_run` (one step per item of a list), `release_service`, `repo_guide` (an agent with MCP tools) and `issue_triage` (started by GitHub) (in [examples/workflows](examples/workflows)).
 
 ## AI steps
 
@@ -193,11 +195,17 @@ steps:
         - name: recent_errors
           description: Last errors from the checkout service
           run: tail -n 50 /var/log/checkout.log
+      mcp:
+        - name: github                             # its tools too, each call a durable task
+          url: https://api.githubcopilot.com/mcp/
+          headers: {Authorization: "Bearer $GITHUB_TOKEN"}   # filled in by the worker
+          tools: [list_commits, create_issue]
 ```
 
 - **`llm`** steps and tasks (`conductorctl task submit -prompt "..."`) return the answer as `text`, or the fields of a JSON schema as outputs. A provider's `Retry-After` delays the retry; permanent errors (bad key, unknown model) are not retried. Queues can cap `tokens_per_minute`; namespaces can cap tokens and dollars per day.
 - **`approval`** and **`signal`** steps wait for a person (`conductorctl approvals`, `workflow approve|reject`, or the dashboard) or an outside system (`workflow signal`), holding no worker.
-- **`agent`** steps run a model with tools in a loop. Every model call and tool call is its own task, so killing the worker mid-run resumes from the last finished call; only the call in flight runs again. Tool arguments arrive as `$ARG_<NAME>` and `$TOOL_ARGS`, never in the command line. Limits: turns, tool calls, duration, budget.
+- **`agent`** steps run a model with tools in a loop. Every model call and tool call is its own task, so killing the worker mid-run resumes from the last finished call; only the call in flight runs again. Tool arguments arrive as `$ARG_<NAME>` and `$TOOL_ARGS`, never in the command line. Tools can also come from MCP servers, by URL or as a command. Limits: turns, tool calls, duration, budget.
+- **`mcp`** steps call one tool of an MCP server, without a model.
 - **Costs** are counted in tokens always, and in dollars only for models you price in `CONDUCTOR_LLM_PRICES` (none are built in).
 
 **Operations assistant** (opt in per namespace: `conductorctl namespace set NAME -ai-assist`). Redacted failures go to the model, which adds a likely cause and a fix next to a rule-based class (transient, permanent, needs attention). It never changes retries and never saves anything on its own:
@@ -210,6 +218,20 @@ conductorctl ai workflow "fetch and render in parallel, then publish" -save   # 
 
 Design notes: [ADR 0003](docs/adr/0003-ai-features.md). For tests and demos, `docker compose --profile mock-llm` runs a free scripted model server.
 
+### From Claude, Cursor and other AI tools (MCP)
+
+The API is also an [MCP](https://modelcontextprotocol.io) server, at `/mcp`. Connect a tool to it with an API key:
+
+```bash
+claude mcp add --transport http conductor http://localhost:8081/mcp --header "Authorization: Bearer $CONDUCTOR_API_KEY"
+```
+
+Then ask for things in your own words: "release checkout 1.4.2", "why did last night's run fail?". A workflow with `tool: true` becomes a tool of its own, with its inputs as arguments (see [release_service.yaml](examples/workflows/release_service.yaml)); the others are started by name. For tools that only start local programs, `conductorctl mcp` does the same over stdin and stdout.
+
+- **Long runs don't block.** With clients that support MCP's [Tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview), such as Claude Code, a run is returned as a task at once and followed until it ends. The task is the run itself, so it outlives a restart of the client, the API or the leader.
+- **People approve, models don't.** When a run reaches an `approval` step, the client asks the person using it. There is no tool that approves.
+- **The key is the limit.** A tool can do what its key can do, in its namespace: start, follow and cancel runs of workflows that people wrote. It can't define workflows or run commands.
+
 ## Schedules
 
 ```bash
@@ -221,6 +243,18 @@ conductorctl schedule pause nightly-report
 ```
 
 Misfire policy (what happens to runs missed while the coordinator was down): `skip` (default), `run_once`, or `catch_up`. Each run time fires at most once, even across restarts.
+
+## Webhooks
+
+An event from another service starts a run. GitHub, Stripe and everything that follows [Standard Webhooks](https://www.standardwebhooks.com) are supported:
+
+```bash
+conductorctl webhook create new-issues -provider github -workflow issue_triage \
+  -event issues.opened \
+  -input '{"repo": "${{ event.repository.full_name }}", "number": "${{ event.issue.number }}", "title": "${{ event.issue.title }}"}'
+```
+
+It prints the address and the secret to give to the sender. Signatures are checked, an event delivered twice starts one run, and one that arrives while no coordinator is up is stored and starts late instead of never. `conductorctl webhook events new-issues` lists what arrived and what became of it, `webhook replay` starts a run again, and `webhook send` tries it all without the sender. See the [workflow reference](docs/slashdocs/pages/workflows.html).
 
 ## Queues, priorities and labels
 
@@ -250,10 +284,12 @@ Every `/v1` route needs `Authorization: Bearer <api key>`. Admin keys may add `X
 |---|---|
 | Tasks | `POST /v1/tasks` · `GET /v1/tasks?status=&queue=&q=&before=` · `GET /v1/tasks/{id}` · `GET /v1/tasks/{id}/logs?follow=true` · `GET /v1/tasks/{id}/attempts` · `POST /v1/tasks/{id}/cancel` · `POST /v1/tasks/{id}/requeue` · `GET /v1/dead-letter` · `GET /v1/stats` · `GET /v1/stats/timeline` |
 | Definitions | `PUT /v1/workflow-definitions` (YAML or JSON body) · `GET /v1/workflow-definitions` · `GET /v1/workflow-definitions/{name}?version=&format=yaml` |
-| Runs | `POST /v1/workflows` · `GET /v1/workflows` · `GET /v1/workflows/{id}` · `POST /v1/workflows/{id}/cancel` |
+| Runs | `POST /v1/workflows` · `GET /v1/workflows` · `GET /v1/workflows/{id}` · `GET /v1/workflows/{id}/events` · `POST /v1/workflows/{id}/cancel` |
 | Schedules | `POST /v1/schedules` · `GET /v1/schedules` · `GET`/`DELETE /v1/schedules/{name}` · `POST /v1/schedules/{name}/{pause,resume,trigger}` |
+| Webhooks | `POST /v1/webhooks` · `GET /v1/webhooks` · `GET`/`PUT`/`DELETE /v1/webhooks/{name}` · `POST /v1/webhooks/{name}/{pause,resume}` · `GET /v1/webhooks/{name}/events` · `GET /v1/webhooks/{name}/events/{id}` · `POST /v1/webhooks/{name}/events/{id}/replay` · `POST /hooks/{namespace}/{name}` (for the sender: signed, no key) |
 | Queues | `GET /v1/queues` · `PUT`/`DELETE /v1/queues/{name}` |
 | Admin | `GET /v1/workers` · `GET /v1/cluster` · `POST`/`GET /v1/namespaces` · `PUT /v1/namespaces/{name}` · `POST`/`GET /v1/api-keys` · `DELETE /v1/api-keys/{id}` |
+| AI tools | `POST /mcp` (Model Context Protocol) |
 | Service | `GET /health` · `GET /openapi.json` (no auth) |
 
 The whole API is described in OpenAPI 3.0: the server has it at `/openapi.json` (no key needed), and [`docs/openapi.json`](docs/openapi.json) is the same file. Use it to generate a client for another language or to browse the API in a tool such as Swagger UI or Postman.
@@ -266,16 +302,38 @@ wf, _ := c.StartWorkflow(ctx, client.WorkflowRequest{Workflow: "order_pipeline",
 wf, _ = c.WaitForWorkflow(ctx, wf.ID)
 ```
 
+### Python
+
+The client in [`sdk/python`](sdk/python) starts and follows runs, writes workflow definitions in Python, and helps scripts that run as tasks to read inputs and write outputs. The steps still run on Conductor's workers, not in your Python process.
+
+```python
+from conductor_client import Client, Workflow   # pip install ./sdk/python
+
+wf = Workflow("triage")
+report = wf.input("report", required=True)
+sort = wf.llm("sort", f"How bad is this? {report}")
+wf.approval("sign_off", f"Page the on-call? {sort['text']}")
+
+with Client() as client:                        # CONDUCTOR_URL and CONDUCTOR_API_KEY
+    client.workflows.apply(wf)
+    run = client.runs.start("triage", {"report": "Checkout is down"})
+    for event in client.runs.follow(run.id):    # its state and its output, live
+        print(event)
+```
+
+[examples/python/refund_agent.py](examples/python/refund_agent.py) is an agent whose advice a person approves, shown as it happens.
+
 ## Dashboard and observability
 
-**Dashboard** at `/ui` (`/` redirects there), built into the binary. Sign in with an API key; it acts with that key's permissions. It shows what is running and waiting, every task with its attempts and live output, workflow runs drawn as a live diagram of which step failed and what was undone, approvals waiting for a decision, agent conversations, and workers, schedules and the dead-letter queue. You can cancel, requeue, pause or resume queues and schedules, and run schedules now. Design notes: [ADR 0002](docs/adr/0002-dashboard-stack.md).
+**Dashboard** at `/ui` (`/` redirects there), built into the binary. Sign in with an API key; it acts with that key's permissions. It shows what is running and waiting, every task with its attempts and live output, workflow runs drawn as a diagram that moves as the steps do, with their output and an agent's answer as it is written, and shows which step failed and what was undone, approvals waiting for a decision, agent conversations, and workers, schedules and the dead-letter queue. You can cancel, requeue, pause or resume queues and schedules, and run schedules now. Design notes: [ADR 0002](docs/adr/0002-dashboard-stack.md).
 
-![The dashboard's workflow run page: the failed step, why, and what was undone](docs/images/dashboard-workflow.png)
+![A workflow run in the dashboard, live: an agent writes its answer, a list is worked through, the last step fails and the first is undone](docs/images/dashboard-live.gif)
 
-**Live output** from the CLI or HTTP:
+**Live output** from the CLI or HTTP (a run's changes and output are one stream of server-sent events, `GET /v1/workflows/{id}/events`):
 
 ```bash
 conductorctl task logs <id> -f      # follows a running task, across retries
+conductorctl workflow watch -logs <id>   # a run: every change and all its steps write
 conductorctl task attempts <id>     # every attempt, and why each one failed
 ```
 

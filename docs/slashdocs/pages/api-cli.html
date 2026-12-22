@@ -11,6 +11,8 @@
 curl -s -H "Authorization: Bearer $CONDUCTOR_API_KEY" \
      -d '{"command": "echo hi", "priority": 2}' $CONDUCTOR_URL/v1/tasks</code></pre>
 
+    <p>AI tools use <code>POST /mcp</code> with the same keys: see <a href="{{link:ai#mcp}}">Conductor as a tool</a>.</p>
+
     <h2 id="tasks">Tasks</h2>
     <div class="table-wrap"><table>
       <thead><tr><th>Route</th><th>Does</th></tr></thead>
@@ -48,6 +50,7 @@ curl -s -H "Authorization: Bearer $CONDUCTOR_API_KEY" \
         <tr><td><code>POST /v1/workflows</code></td><td>Start a run: <code>{"workflow": NAME, "version": 0, "input": {...}, "idempotency_key": "..."}</code></td></tr>
         <tr><td><code>GET /v1/workflows</code></td><td>List runs; <code>status</code>, <code>workflow</code>, <code>limit</code></td></tr>
         <tr><td><code>GET /v1/workflows/{id}</code></td><td>A run with every step, outputs, waits and model spend</td></tr>
+        <tr><td><code>GET /v1/workflows/{id}/events</code></td><td>The same, <a href="#live">live</a>: its state after every change, and what its tasks write</td></tr>
         <tr><td><code>POST /v1/workflows/{id}/cancel</code></td><td>Cancel running steps and compensate</td></tr>
         <tr><td><code>POST /v1/workflows/{id}/steps/{step}/approve</code>, <code>…/reject</code></td><td>Decide an approval step; body <code>{"comment": "..."}</code></td></tr>
         <tr><td><code>POST /v1/workflows/{id}/signals/{name}</code></td><td>Send a signal; the JSON body becomes the step's outputs</td></tr>
@@ -56,7 +59,23 @@ curl -s -H "Authorization: Bearer $CONDUCTOR_API_KEY" \
       </tbody>
     </table></div>
 
-    <h2 id="schedules">Schedules, queues and the assistant</h2>
+    <h3 id="live">Following a run live</h3>
+    <p><code>GET /v1/workflows/{id}/events</code> answers with <a href="https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events">server-sent events</a> until the run ends:</p>
+<pre><code>curl -N -H "Authorization: Bearer $CONDUCTOR_API_KEY" "$CONDUCTOR_URL/v1/workflows/$ID/events"
+
+event: run
+data: {"id":"…","status":"RUNNING","steps":[{"name":"research","status":"RUNNING","agent":{"turn":2,"phase":"think","tool_calls":1}}]}
+
+event: output
+data: {"step":"research","task_id":"…","attempt":1,"turn":2,"role":"llm","offset":0,"text":"The pages agree "}</code></pre>
+    <ul>
+      <li><strong><code>run</code></strong> is the run as <code>GET /v1/workflows/{id}</code> returns it: first at once, then after every change. Changes a few milliseconds apart may arrive as one.</li>
+      <li><strong><code>output</code></strong> is new text from a task: a command's output, or a model's answer word by word. It names the step, and where they apply the <code>item</code> of a list, the agent's <code>turn</code> and <code>role</code>, and <code>undo</code> for a compensation. At most 20 tasks are read at once. <code>?output=false</code> leaves these events out.</li>
+      <li><strong>Connect again</strong> if the stream ends before the run does: the API closes it when it restarts, and after 15 minutes. The new stream begins with the state now, what running tasks have written so far, and what ended in the last ten seconds. <code>offset</code> (in bytes, within the attempt) shows what you have already.</li>
+    </ul>
+    <p>The dashboard, <code>conductorctl workflow watch</code> and the Go client's <code>WatchWorkflow</code> all use this stream. A proxy in between must not buffer it; nginx is told so by a header.</p>
+
+    <h2 id="schedules">Schedules, webhooks, queues and the assistant</h2>
     <div class="table-wrap"><table>
       <thead><tr><th>Route</th><th>Does</th></tr></thead>
       <tbody>
@@ -64,6 +83,10 @@ curl -s -H "Authorization: Bearer $CONDUCTOR_API_KEY" \
         <tr><td><code>PUT /v1/schedules/{name}</code></td><td>Create or replace; keeps the run history, and the next run unless the timing changed</td></tr>
         <tr><td><code>GET /v1/schedules</code>, <code>GET</code>/<code>DELETE /v1/schedules/{name}</code></td><td>List, read (with the next three run times), delete</td></tr>
         <tr><td><code>POST /v1/schedules/{name}/pause</code>, <code>/resume</code>, <code>/trigger</code></td><td>Pause, resume from now, fire now</td></tr>
+        <tr><td><code>POST /v1/webhooks</code></td><td>Create: <code>name</code>, <code>provider</code>, <code>workflow</code>, <code>input</code>, <code>events</code>, <code>match</code>, <code>secret</code>. Returns the <code>path</code> for the sender and, once, a secret it made (see <a href="{{link:workflows#webhooks}}">webhooks</a>)</td></tr>
+        <tr><td><code>GET /v1/webhooks</code>, <code>GET</code>/<code>PUT</code>/<code>DELETE /v1/webhooks/{name}</code>, <code>POST …/pause</code>, <code>/resume</code></td><td>List, read, replace the settings (the secret stays if left out), delete, pause</td></tr>
+        <tr><td><code>GET /v1/webhooks/{name}/events</code>, <code>GET …/events/{id}</code>, <code>POST …/events/{id}/replay</code></td><td>What it received, one with its payload, start its run again</td></tr>
+        <tr><td><code>POST /hooks/{namespace}/{name}</code></td><td>Where the sender posts. No API key: the signature is checked</td></tr>
         <tr><td><code>GET /v1/queues</code>, <code>PUT</code>/<code>DELETE /v1/queues/{name}</code></td><td>Queues with live counts; set or clear limits and pause</td></tr>
         <tr><td><code>POST /v1/ai/ask</code>, <code>POST /v1/ai/workflow</code></td><td>Ask the assistant; draft a workflow (needs <code>ai_assist</code>)</td></tr>
       </tbody>
@@ -103,7 +126,8 @@ conductorctl workflow apply -f file.yaml
 conductorctl workflow defs
 conductorctl workflow show NAME [-version N]
 conductorctl workflow start NAME [-input JSON] [-version N] [-key K] [-wait]
-conductorctl workflow get|watch|cancel ID
+conductorctl workflow get|cancel ID
+conductorctl workflow watch [-logs] ID
 conductorctl workflow approve|reject ID STEP [-comment C]
 conductorctl workflow signal ID NAME [-data JSON]
 conductorctl workflow list [-limit N]
@@ -114,6 +138,15 @@ conductorctl schedule create NAME -cron "*/5 * * * *" [-tz Asia/Kolkata] [-misfi
                          (-cmd "..." [task flags] | -workflow NAME [-input JSON])
 conductorctl schedule list
 conductorctl schedule get|delete|pause|resume|trigger NAME
+
+# webhooks
+conductorctl webhook create|update NAME -provider github|stripe|standard -workflow NAME
+                         [-input JSON] [-event TYPE] [-match payload.field=value] [-secret S]
+conductorctl webhook list
+conductorctl webhook get|delete|pause|resume NAME
+conductorctl webhook events NAME [-limit N]
+conductorctl webhook event|replay NAME EVENT_ID
+conductorctl webhook send NAME -event TYPE [-f payload.json] [-secret S]
 
 # assistant (needs a model and ai_assist on the namespace)
 conductorctl ai workflow "describe it" [-save]
@@ -130,7 +163,10 @@ conductorctl namespace create|set NAME [-max-pending N] [-max-concurrency N]
 conductorctl namespace list
 conductorctl apikey create NAME [-namespace NS] [-admin]
 conductorctl apikey list
-conductorctl apikey revoke ID</code></pre>
+conductorctl apikey revoke ID
+
+# AI tools
+conductorctl mcp                              # serve MCP over stdin and stdout</code></pre>
 
     <h2 id="sdk">Go SDK</h2>
     <p>The <code>pkg/client</code> package wraps the whole API with typed requests and responses. It is what <code>conductorctl</code> and the Kubernetes operator use.</p>
@@ -146,19 +182,30 @@ task, err = c.WaitForTask(ctx, task.ID)
 wf, err := c.StartWorkflow(ctx, client.WorkflowRequest{
     Workflow: "order_pipeline", Input: map[string]any{"order_id": "A1"}, IdempotencyKey: "order-A1",
 })
-wf, err = c.WaitForWorkflow(ctx, wf.ID)
+wf, err = c.WaitForWorkflow(ctx, wf.ID) // or WatchWorkflow, to follow it live
 fmt.Println(wf.Status, wf.Step("charge_card").Outputs["charge"])
 
 // Another namespace (admin keys).
 teamA := c.WithNamespace("team-a")</code></pre>
     <p>Errors from the API are <code>*client.APIError</code> values with the status code; <code>client.IsNotFound(err)</code> and <code>client.StatusCode(err)</code> test them. Other methods cover definitions (<code>ApplyDefinition</code>), approvals and signals (<code>ApproveStep</code>, <code>Signal</code>), schedules (<code>CreateSchedule</code>, <code>PutSchedule</code>), queues, workers, namespaces and API keys.</p>
 
+    <h2 id="python">Python SDK</h2>
+    <p>The <code>conductor_client</code> package in <code>sdk/python</code> has a synchronous <code>Client</code> and an <code>AsyncClient</code> with the same methods, for Python 3.10 and later. Install it from a clone with <code>pip install ./sdk/python</code>; it isn't on PyPI yet. Both read <code>CONDUCTOR_URL</code> and <code>CONDUCTOR_API_KEY</code>.</p>
+<pre><code>from conductor_client import Client, TaskOutput
+
+with Client() as client:
+    run = client.runs.start("digest", {"folder": "reports"}, idempotency_key="digest-1")
+    for event in client.runs.follow(run.id):
+        if isinstance(event, TaskOutput):
+            print(event.text, end="")</code></pre>
+    <p>Refusals by the server are <code>APIError</code> exceptions with <code>status_code</code> and <code>message</code>. When the server is away, reads and requests with an idempotency key are repeated, nothing else. <code>runs.follow(run_id)</code> yields the run after every change and its tasks' output as it is written, and connects again when the connection breaks. Administrative routes are reached with <code>client.request("GET", "/v1/workers")</code>. Workflows can be <a href="{{link:workflows#python}}">written in Python</a> too, and there is a helper for <a href="{{link:task-types#python}}">scripts that run as tasks</a>.</p>
+
     <h2 id="dashboard">The dashboard</h2>
     <p>The API serves a web dashboard at <code>/ui/</code> (<code>/</code> redirects there), built into the binary. Sign in with an API key; it acts with that key's permissions, and admin keys can switch namespaces. Pages:</p>
     <ul>
       <li><strong>Overview:</strong> waiting and running work, the last hour's outcomes, queues, recent failures, active runs.</li>
       <li><strong>Tasks</strong> and a task's page: search and filter, every attempt, live output, outputs, the assistant's explanation of a failure.</li>
-      <li><strong>Workflow runs:</strong> a live diagram of the run; the failed step, why, and what was compensated, in one banner; approvals and signals; agent conversations and model spend.</li>
-      <li><strong>Approvals, workers, schedules, queues, the dead-letter queue</strong>, and an <strong>assistant</strong> page for questions and drafted workflows.</li>
+      <li><strong>Workflow runs:</strong> a diagram of the run that changes as its steps do, with the last words each running step wrote under it, and an agent's answer as the model writes it; the failed step, why, and what was compensated, in one banner; approvals and signals; agent conversations and model spend.</li>
+      <li><strong>Approvals, workers, schedules, webhooks with what they received, queues, the dead-letter queue</strong>, and an <strong>assistant</strong> page for questions and drafted workflows.</li>
     </ul>
-    <p>Actions: cancel tasks and runs, requeue from the dead-letter queue, pause or resume queues and schedules, run a schedule now, approve or reject, send a signal.</p>
+    <p>Actions: cancel tasks and runs, requeue from the dead-letter queue, pause or resume queues, schedules and webhooks, run a schedule now, replay a webhook's event, approve or reject, send a signal.</p>

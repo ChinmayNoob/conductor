@@ -93,7 +93,7 @@ func (s *Server) lead(ctx context.Context, sess *db.LeaderSession, epoch int64) 
 		defer wg.Done()
 		s.takeOver(leadCtx)
 		for _, loop := range []func(context.Context){
-			s.dispatchLoop, s.recoveryLoop, s.workflowSweepLoop, s.scheduleLoop, s.waitTimeoutLoop, s.retentionLoop, s.listen,
+			s.dispatchLoop, s.recoveryLoop, s.workflowSweepLoop, s.scheduleLoop, s.webhookLoop, s.waitTimeoutLoop, s.retentionLoop, s.listen,
 		} {
 			wg.Add(1)
 			go func() {
@@ -332,7 +332,7 @@ func (s *Server) resetState() {
 	s.inFlight = make(map[uuid.UUID]dispatchedTask)
 }
 
-// listen wakes the dispatcher and scheduler on Postgres notifications, so
+// listen wakes the dispatcher, the scheduler and the webhook loop on Postgres notifications, so
 // work created elsewhere (the API, retries coming due) starts immediately.
 func (s *Server) listen(ctx context.Context) {
 	if s.opts.DSN == "" {
@@ -344,7 +344,7 @@ func (s *Server) listen(ctx context.Context) {
 		}
 	})
 	defer l.Close()
-	for _, ch := range []string{"conductor_tasks", "conductor_schedules"} {
+	for _, ch := range []string{"conductor_tasks", "conductor_schedules", "conductor_webhooks"} {
 		if err := l.Listen(ch); err != nil {
 			s.log.Warn("Cannot listen for notifications; falling back to polling", "error", err)
 			return
@@ -359,8 +359,11 @@ func (s *Server) listen(ctx context.Context) {
 			case n == nil: // reconnected; something may have been missed
 				s.wakeDispatcher()
 				s.wakeScheduler()
+				s.wakeWebhooks()
 			case n.Channel == "conductor_schedules":
 				s.wakeScheduler()
+			case n.Channel == "conductor_webhooks":
+				s.wakeWebhooks()
 			default:
 				s.wakeDispatcher()
 			}

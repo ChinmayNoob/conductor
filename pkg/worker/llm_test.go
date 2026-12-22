@@ -3,7 +3,9 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,7 +37,7 @@ func TestLLMTaskText(t *testing.T) {
 	if w.Labels()[LabelLLM] != "true" {
 		t.Fatal("a worker with a model doesn't advertise llm tasks")
 	}
-	res, err := w.runLLM(context.Background(), spec(t, map[string]any{"prompt": "say hi"}), time.Minute)
+	res, err := w.runLLM(context.Background(), spec(t, map[string]any{"prompt": "say hi"}), time.Minute, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +54,7 @@ func TestLLMTaskSchemaFieldsBecomeOutputs(t *testing.T) {
 	res, err := w.runLLM(context.Background(), spec(t, map[string]any{
 		"prompt": `[[mock: {"json": {"sentiment": "positive", "score": 0.9, "tags": ["a"]}}]] classify`,
 		"schema": map[string]any{"type": "object"},
-	}), time.Minute)
+	}), time.Minute, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +65,7 @@ func TestLLMTaskSchemaFieldsBecomeOutputs(t *testing.T) {
 	// An answer that isn't the requested JSON fails, and may be retried.
 	_, err = w.runLLM(context.Background(), spec(t, map[string]any{
 		"prompt": `[[mock: {"answer": "not json"}]]`, "schema": map[string]any{"type": "object"},
-	}), time.Minute)
+	}), time.Minute, io.Discard)
 	if after, perm := retryAdvice(err); err == nil || perm || after != 0 {
 		t.Fatalf("non-JSON answer: err=%v permanent=%v", err, perm)
 	}
@@ -71,11 +73,11 @@ func TestLLMTaskSchemaFieldsBecomeOutputs(t *testing.T) {
 
 func TestLLMRetryAdvice(t *testing.T) {
 	w := llmWorker(t)
-	_, err := w.runLLM(context.Background(), spec(t, map[string]any{"prompt": `[[mock: {"fail": 429, "retry_after": 12}]]`}), time.Minute)
+	_, err := w.runLLM(context.Background(), spec(t, map[string]any{"prompt": `[[mock: {"fail": 429, "retry_after": 12}]]`}), time.Minute, io.Discard)
 	if after, perm := retryAdvice(err); after != 12*time.Second || perm {
 		t.Fatalf("429: retry after %v, permanent %v; want 12s and retryable", after, perm)
 	}
-	_, err = w.runLLM(context.Background(), spec(t, map[string]any{"prompt": `[[mock: {"fail": 400}]]`}), time.Minute)
+	_, err = w.runLLM(context.Background(), spec(t, map[string]any{"prompt": `[[mock: {"fail": 400}]]`}), time.Minute, io.Discard)
 	if _, perm := retryAdvice(err); !perm {
 		t.Fatalf("400 (%v) should not be retried", err)
 	}
@@ -86,4 +88,25 @@ func TestNoModelNoLLMTasks(t *testing.T) {
 	if _, ok := w.Labels()[LabelLLM]; ok {
 		t.Fatal("a worker without a model advertises llm tasks")
 	}
+}
+
+// The live output gets the answer as the model writes it, and is what the
+// task reports in the end, so that a reader can go from one to the other.
+func TestLLMTaskAnswersLive(t *testing.T) {
+	w := llmWorker(t)
+	live := &pieces{}
+	res, err := w.runLLM(context.Background(), spec(t, map[string]any{"prompt": "one two three"}), time.Minute, live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*live) < 3 || strings.Join(*live, "") != res.output {
+		t.Fatalf("live output %q, reported %q", *live, res.output)
+	}
+}
+
+type pieces []string
+
+func (p *pieces) Write(b []byte) (int, error) {
+	*p = append(*p, string(b))
+	return len(b), nil
 }

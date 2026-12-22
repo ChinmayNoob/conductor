@@ -43,6 +43,13 @@ func (c *Client) WithNamespace(ns string) *Client {
 	return &cp
 }
 
+// WithHTTPClient returns a copy of the client that sends requests with h.
+func (c *Client) WithHTTPClient(h *http.Client) *Client {
+	cp := *c
+	cp.http = h
+	return &cp
+}
+
 // APIError is returned for non-2xx responses.
 type APIError struct {
 	StatusCode int
@@ -168,6 +175,16 @@ type LLMSpec struct {
 	Temperature *float64       `json:"temperature,omitempty"`
 }
 
+// MCPSpec calls one tool of an MCP server (type mcp). Header values may name
+// environment variables the workers pass to tasks: "Bearer $GITHUB_TOKEN".
+type MCPSpec struct {
+	URL       string            `json:"url,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Command   string            `json:"command,omitempty"` // instead of a URL: a server speaking over stdin and stdout
+	Tool      string            `json:"tool"`
+	Arguments map[string]any    `json:"arguments,omitempty"`
+}
+
 // LLMUsage is what an llm task spent, over all its attempts.
 type LLMUsage struct {
 	Model        string  `json:"model,omitempty"`
@@ -177,12 +194,13 @@ type LLMUsage struct {
 }
 
 type TaskRequest struct {
-	Type              string            `json:"type,omitempty"` // shell (default), http, container, k8s, llm
+	Type              string            `json:"type,omitempty"` // shell (default), http, container, k8s, llm, mcp
 	Command           string            `json:"command,omitempty"`
 	HTTP              *HTTPSpec         `json:"http,omitempty"`
 	Container         *ContainerSpec    `json:"container,omitempty"`
 	K8s               *K8sSpec          `json:"k8s,omitempty"`
 	LLM               *LLMSpec          `json:"llm,omitempty"`
+	MCP               *MCPSpec          `json:"mcp,omitempty"`
 	Env               map[string]string `json:"env,omitempty"`
 	Labels            map[string]string `json:"labels,omitempty"`
 	Queue             string            `json:"queue,omitempty"`
@@ -330,9 +348,23 @@ func (c *Client) TaskLogs(ctx context.Context, id string, follow bool, w io.Writ
 	if follow {
 		path += "?follow=true"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	body, err := c.stream(ctx, path)
 	if err != nil {
 		return err
+	}
+	defer body.Close()
+	_, err = io.Copy(w, body)
+	if ctx.Err() != nil {
+		return nil // stopped following
+	}
+	return err
+}
+
+// stream opens a response to read as it arrives.
+func (c *Client) stream(ctx context.Context, path string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return nil, err
 	}
 	if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
@@ -340,13 +372,13 @@ func (c *Client) TaskLogs(ctx context.Context, id string, follow bool, w io.Writ
 	if c.namespace != "" {
 		req.Header.Set("X-Conductor-Namespace", c.namespace)
 	}
-	// No client timeout: a followed task may run for a long time.
+	// No client timeout: what is followed may run for a long time.
 	resp, err := (&http.Client{Transport: c.http.Transport}).Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
+		defer resp.Body.Close()
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		var e struct {
 			Error string `json:"error"`
@@ -354,13 +386,9 @@ func (c *Client) TaskLogs(ctx context.Context, id string, follow bool, w io.Writ
 		if json.Unmarshal(raw, &e) != nil || e.Error == "" {
 			e.Error = strings.TrimSpace(string(raw))
 		}
-		return &APIError{StatusCode: resp.StatusCode, Message: e.Error}
+		return nil, &APIError{StatusCode: resp.StatusCode, Message: e.Error}
 	}
-	_, err = io.Copy(w, resp.Body)
-	if ctx.Err() != nil {
-		return nil // stopped following
-	}
-	return err
+	return resp.Body, nil
 }
 
 // WaitForTask polls until the task finishes or ctx is done.
@@ -384,8 +412,20 @@ type Definition struct {
 	CreatedAt   time.Time       `json:"created_at"`
 	Definition  json.RawMessage `json:"definition,omitempty"`
 
+	// Inputs is nil if the workflow declares none and so accepts any.
+	Inputs map[string]WorkflowInput `json:"inputs,omitempty"`
+	// Tool is whether AI tools see the workflow as a tool of its own.
+	Tool bool `json:"tool,omitempty"`
+
 	// Created is false when the uploaded definition matched the latest version.
 	Created bool `json:"-"`
+}
+
+// WorkflowInput is an input a workflow declares.
+type WorkflowInput struct {
+	Required    bool    `json:"required,omitempty"`
+	Default     *string `json:"default,omitempty"`
+	Description string  `json:"description,omitempty"`
 }
 
 // ApplyDefinition uploads a workflow definition (YAML or JSON). An unchanged
@@ -462,6 +502,50 @@ type WorkflowStep struct {
 	CompensationTaskStatus string            `json:"compensation_task_status,omitempty"`
 	Wait                   *StepWait         `json:"wait,omitempty"` // approval and signal steps
 	AgentRunID             string            `json:"agent_run_id,omitempty"`
+	Agent                  *AgentState       `json:"agent,omitempty"` // agent steps
+	// Items counts a for_each step's items by status.
+	Items map[string]int `json:"items,omitempty"`
+}
+
+// AgentState is how far an agent step's agent is.
+type AgentState struct {
+	Turn      int    `json:"turn"`
+	Phase     string `json:"phase"` // think (a model call) or act (tool calls)
+	ToolCalls int    `json:"tool_calls"`
+}
+
+// Progress is the step's status, with how far its items are if it has any,
+// like "RUNNING 37/200".
+func (s *WorkflowStep) Progress() string {
+	total, waiting := 0, s.Items["PENDING"]+s.Items["RUNNING"]
+	for _, n := range s.Items {
+		total += n
+	}
+	if total == 0 {
+		return s.Status
+	}
+	return fmt.Sprintf("%s %d/%d", s.Status, total-waiting, total)
+}
+
+// StepItem is one item of a step with for_each.
+type StepItem struct {
+	Index                  int               `json:"index"`
+	Value                  json.RawMessage   `json:"value"`
+	Status                 string            `json:"status"`
+	TaskID                 string            `json:"task_id,omitempty"`
+	TaskStatus             string            `json:"task_status,omitempty"`
+	Error                  string            `json:"error,omitempty"`
+	Outputs                map[string]string `json:"outputs,omitempty"`
+	CompensationTaskID     string            `json:"compensation_task_id,omitempty"`
+	CompensationTaskStatus string            `json:"compensation_task_status,omitempty"`
+	AgentRunID             string            `json:"agent_run_id,omitempty"`
+}
+
+// StepItems lists the items of a for_each step, in order.
+func (c *Client) StepItems(ctx context.Context, workflowID, step string) ([]StepItem, error) {
+	var items []StepItem
+	_, err := c.do(ctx, http.MethodGet, "/v1/workflows/"+url.PathEscape(workflowID)+"/steps/"+url.PathEscape(step)+"/items", nil, &items)
+	return items, err
 }
 
 // Step returns the step with this name, or nil.
@@ -499,13 +583,32 @@ func (c *Client) GetWorkflow(ctx context.Context, id string) (*Workflow, error) 
 	return &wf, err
 }
 
+// ListWorkflows lists runs, newest first (limit 0 = the API's default).
 func (c *Client) ListWorkflows(ctx context.Context, limit int) ([]Workflow, error) {
-	path := "/v1/workflows"
-	if limit > 0 {
-		path += "?limit=" + strconv.Itoa(limit)
+	return c.FindWorkflows(ctx, WorkflowFilter{Limit: limit})
+}
+
+// WorkflowFilter selects runs. Empty fields don't filter.
+type WorkflowFilter struct {
+	Workflow string // definition name
+	Status   string
+	Limit    int // 0 = the API's default
+}
+
+// FindWorkflows lists the runs that match, newest first, without their steps.
+func (c *Client) FindWorkflows(ctx context.Context, f WorkflowFilter) ([]Workflow, error) {
+	q := url.Values{}
+	if f.Workflow != "" {
+		q.Set("workflow", f.Workflow)
+	}
+	if f.Status != "" {
+		q.Set("status", f.Status)
+	}
+	if f.Limit > 0 {
+		q.Set("limit", strconv.Itoa(f.Limit))
 	}
 	var wfs []Workflow
-	_, err := c.do(ctx, http.MethodGet, path, nil, &wfs)
+	_, err := c.do(ctx, http.MethodGet, "/v1/workflows?"+q.Encode(), nil, &wfs)
 	return wfs, err
 }
 
@@ -655,6 +758,114 @@ func (c *Client) ScheduleAction(ctx context.Context, name, action string) (*Sche
 	var s Schedule
 	_, err := c.do(ctx, http.MethodPost, "/v1/schedules/"+url.PathEscape(name)+"/"+action, nil, &s)
 	return &s, err
+}
+
+// --- Webhooks ---
+
+// WebhookRequest makes another service's events start runs.
+type WebhookRequest struct {
+	Name     string            `json:"name"`
+	Provider string            `json:"provider"`         // github, stripe or standard
+	Secret   string            `json:"secret,omitempty"` // empty: the server makes one, or keeps the old one
+	Workflow string            `json:"workflow"`
+	Version  int               `json:"version,omitempty"`
+	Input    map[string]any    `json:"input,omitempty"`  // with ${{ event.* }} expressions
+	Events   []string          `json:"events,omitempty"` // empty: all
+	Match    map[string]string `json:"match,omitempty"`  // payload field -> its value
+	Enabled  *bool             `json:"enabled,omitempty"`
+}
+
+type Webhook struct {
+	ID             string            `json:"id"`
+	Name           string            `json:"name"`
+	Provider       string            `json:"provider"`
+	Path           string            `json:"path"` // where the sender posts, below the API's URL
+	Workflow       string            `json:"workflow"`
+	Version        int               `json:"version,omitempty"`
+	Input          json.RawMessage   `json:"input"`
+	Events         []string          `json:"events"`
+	Match          map[string]string `json:"match,omitempty"`
+	Enabled        bool              `json:"enabled"`
+	Secret         string            `json:"secret,omitempty"` // only from CreateWebhook, if the server made it
+	LastEvent      *WebhookEvent     `json:"last_event,omitempty"`
+	LastRejectedAt *time.Time        `json:"last_rejected_at,omitempty"`
+	LastRejection  string            `json:"last_rejection,omitempty"`
+	CreatedAt      time.Time         `json:"created_at"`
+	UpdatedAt      time.Time         `json:"updated_at"`
+}
+
+// WebhookEvent is an event a webhook received.
+type WebhookEvent struct {
+	ID         string          `json:"id"`
+	DeliveryID string          `json:"delivery_id"` // the sender's
+	Event      string          `json:"event"`
+	Status     string          `json:"status"` // PENDING, STARTED, FAILED or IGNORED
+	Reason     string          `json:"reason,omitempty"`
+	WorkflowID string          `json:"workflow_id,omitempty"`
+	ReceivedAt time.Time       `json:"received_at"`
+	Payload    json.RawMessage `json:"payload,omitempty"` // only from GetWebhookEvent
+}
+
+func (c *Client) CreateWebhook(ctx context.Context, req WebhookRequest) (*Webhook, error) {
+	var w Webhook
+	_, err := c.do(ctx, http.MethodPost, "/v1/webhooks", req, &w)
+	return &w, err
+}
+
+// UpdateWebhook replaces the settings of the webhook named in req.
+func (c *Client) UpdateWebhook(ctx context.Context, req WebhookRequest) (*Webhook, error) {
+	var w Webhook
+	_, err := c.do(ctx, http.MethodPut, "/v1/webhooks/"+url.PathEscape(req.Name), req, &w)
+	return &w, err
+}
+
+func (c *Client) ListWebhooks(ctx context.Context) ([]Webhook, error) {
+	var list []Webhook
+	_, err := c.do(ctx, http.MethodGet, "/v1/webhooks", nil, &list)
+	return list, err
+}
+
+func (c *Client) GetWebhook(ctx context.Context, name string) (*Webhook, error) {
+	var w Webhook
+	_, err := c.do(ctx, http.MethodGet, "/v1/webhooks/"+url.PathEscape(name), nil, &w)
+	return &w, err
+}
+
+func (c *Client) DeleteWebhook(ctx context.Context, name string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/webhooks/"+url.PathEscape(name), nil, nil)
+	return err
+}
+
+// WebhookAction is "pause" or "resume".
+func (c *Client) WebhookAction(ctx context.Context, name, action string) (*Webhook, error) {
+	var w Webhook
+	_, err := c.do(ctx, http.MethodPost, "/v1/webhooks/"+url.PathEscape(name)+"/"+action, nil, &w)
+	return &w, err
+}
+
+// ListWebhookEvents lists the latest events a webhook received, newest first.
+func (c *Client) ListWebhookEvents(ctx context.Context, name string, limit int) ([]WebhookEvent, error) {
+	path := "/v1/webhooks/" + url.PathEscape(name) + "/events"
+	if limit > 0 {
+		path += "?limit=" + strconv.Itoa(limit)
+	}
+	var list []WebhookEvent
+	_, err := c.do(ctx, http.MethodGet, path, nil, &list)
+	return list, err
+}
+
+func (c *Client) GetWebhookEvent(ctx context.Context, name, id string) (*WebhookEvent, error) {
+	var e WebhookEvent
+	_, err := c.do(ctx, http.MethodGet, "/v1/webhooks/"+url.PathEscape(name)+"/events/"+url.PathEscape(id), nil, &e)
+	return &e, err
+}
+
+// ReplayWebhookEvent starts another run for an event. It returns the new
+// event that stands for it.
+func (c *Client) ReplayWebhookEvent(ctx context.Context, name, id string) (*WebhookEvent, error) {
+	var e WebhookEvent
+	_, err := c.do(ctx, http.MethodPost, "/v1/webhooks/"+url.PathEscape(name)+"/events/"+url.PathEscape(id)+"/replay", nil, &e)
+	return &e, err
 }
 
 // --- Queues, workers, namespaces ---
@@ -848,7 +1059,8 @@ type AgentRun struct {
 	LLMSpend   LLMSpend        `json:"llm_spend"`
 }
 
-// AgentCall is one model call (role llm) or tool call (role tool).
+// AgentCall is one model call (role llm), tool call (role tool) or listing of
+// an MCP server's tools (role list, with the server as ToolCallID).
 type AgentCall struct {
 	TaskID     string `json:"task_id"`
 	Turn       int    `json:"turn"`

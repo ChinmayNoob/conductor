@@ -70,7 +70,7 @@ conductorctl workflow signal RUN payment-confirmed -data '{"ref": "pay_123"}'</c
 sequenceDiagram
     participant E as coordinator (agent state)
     participant M as model task (llm worker)
-    participant T as tool tasks (shell workers)
+    participant T as tool tasks (shell, mcp)
     E->>M: turn 1: conversation + tool definitions
     M-->>E: call facts(n=1), facts(n=2)
     E->>T: two tool tasks, in parallel
@@ -83,10 +83,32 @@ sequenceDiagram
       <figcaption>A crash costs at most the call in flight; finished calls are never repeated.</figcaption>
     </figure>
     <ul>
-      <li><strong>Tools are shell commands.</strong> The model's arguments arrive as <code>$ARG_&lt;NAME&gt;</code> and <code>$TOOL_ARGS</code>, never spliced into the command, so a model can't inject shell code.</li>
+      <li><strong>Tools can be shell commands.</strong> The model's arguments arrive as <code>$ARG_&lt;NAME&gt;</code> and <code>$TOOL_ARGS</code>, never spliced into the command, so a model can't inject shell code.</li>
+      <li><strong>Or they come from MCP servers.</strong> Give an agent a server under <code>mcp</code> and it can use that server's tools: GitHub, a database, a browser, or Conductor itself. Every call is a durable task like the others, and the server's token stays on the workers. See <a href="{{link:task-types#agent}}">agent</a>.</li>
       <li><strong>Limits:</strong> <code>max_turns</code> (default 10), <code>max_tool_calls</code> (50), <code>max_duration</code> (15m), a <code>budget</code>, and per-tool timeouts. Hitting one fails the step, and the run compensates.</li>
       <li><strong>Tested:</strong> the end-to-end suite kills a worker in the middle of an agent's tool call and checks that the agent finishes with each call run once, except the interrupted one.</li>
-      <li>The dashboard shows an agent's whole conversation, each call, its task and its cost.</li>
+      <li><strong>You can read along.</strong> Answers are streamed from the model, so the dashboard and <code>conductorctl workflow watch -logs</code> show an agent's words as it writes them and its tools' output as they run, then the whole conversation with each call, its task and its cost. A server that can't stream is asked for the whole answer instead; one that streams without counting tokens gets an estimate of four characters a token, so that budgets still hold.</li>
+    </ul>
+
+    <h2 id="mcp">Conductor as a tool for Claude, Cursor and others</h2>
+    <p>The API serves the <a href="https://modelcontextprotocol.io">Model Context Protocol</a> at <code>/mcp</code>, so AI tools can run workflows. Connect one with an API key:</p>
+<pre><code>claude mcp add --transport http conductor http://localhost:8081/mcp \
+  --header "Authorization: Bearer $CONDUCTOR_API_KEY"</code></pre>
+    <p>For tools that only start local programs, <code>conductorctl mcp</code> serves the same over stdin and stdout; it reads <code>CONDUCTOR_URL</code> and <code>CONDUCTOR_API_KEY</code>.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Tool</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><em>your workflow's name</em></td><td>Every workflow with <code>tool: true</code> is a tool of its own. Its description tells the model when to use it, and its inputs are the arguments.</td></tr>
+        <tr><td><code>list_workflows</code>, <code>start_workflow</code></td><td>See and start any workflow in the namespace.</td></tr>
+        <tr><td><code>get_run</code>, <code>list_runs</code>, <code>cancel_run</code></td><td>Follow runs: progress, outputs, errors. <code>get_run</code> can wait up to 50 seconds for a run to finish.</td></tr>
+        <tr><td><code>list_approvals</code></td><td>What waits for a person. No tool approves.</td></tr>
+      </tbody>
+    </table></div>
+    <ul>
+      <li><strong>Long runs</strong> use MCP's Tasks extension where the client supports it: the call returns the run as a task at once, and the client follows it. The task's ID is the run's ID, so nothing extra is stored, any API server can answer, and a restart on either side loses nothing. Other clients get the result if it comes within 20 seconds, and otherwise the run's ID.</li>
+      <li><strong>Approval steps</strong> ask the person using the client, with the step's message. Only their answer decides; closing the question leaves the step waiting. A client that can't ask says where to approve instead.</li>
+      <li><strong>Access</strong> is the API key's: use one bound to a namespace, not an admin key. The tools can't define workflows or submit tasks, because those run arbitrary commands.</li>
+      <li>The server is stateless and speaks protocol version 2026-07-28 and the ones before it.</li>
     </ul>
 
     <h2 id="assistant">The operations assistant</h2>
@@ -109,5 +131,6 @@ sequenceDiagram
     <ul>
       <li>The assistant's own spend is recorded on explanations, but doesn't count against namespace budgets.</li>
       <li>Identical prompts are not cached; every call reaches the model.</li>
-      <li>Agents' tools are shell commands; there is no MCP client.</li>
+      <li>Agents use an MCP server's tools only: not its prompts or resources, and it can't ask them questions.</li>
+      <li>An MCP server that needs an interactive OAuth sign-in has to be given a token in a header.</li>
     </ul>

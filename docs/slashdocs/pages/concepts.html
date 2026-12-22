@@ -3,7 +3,7 @@
     <div class="table-wrap"><table>
       <thead><tr><th>Field</th><th>Default</th><th>Meaning</th></tr></thead>
       <tbody>
-        <tr><td><code>type</code></td><td><code>shell</code></td><td>What runs it: <code>shell</code>, <code>http</code>, <code>container</code>, <code>k8s</code> or <code>llm</code></td></tr>
+        <tr><td><code>type</code></td><td><code>shell</code></td><td>What runs it: <code>shell</code>, <code>http</code>, <code>container</code>, <code>k8s</code>, <code>llm</code> or <code>mcp</code></td></tr>
         <tr><td><code>command</code></td><td></td><td>The shell command (shell tasks), run with <code>sh -c</code></td></tr>
         <tr><td><code>env</code></td><td></td><td>Extra environment variables for the task</td></tr>
         <tr><td><code>labels</code></td><td></td><td>Labels a worker must have to run it, e.g. <code>{"gpu": "true"}</code></td></tr>
@@ -49,8 +49,8 @@ stateDiagram-v2
     <div class="table-wrap"><table>
       <thead><tr><th>Variable</th><th>Value</th></tr></thead>
       <tbody>
-        <tr><td><code>CONDUCTOR_TASK_ID</code></td><td>The task's ID</td></tr>
-        <tr><td><code>CONDUCTOR_ATTEMPT</code></td><td>The attempt number, unique per dispatch: use <code>TASK_ID</code> + <code>ATTEMPT</code> to de-duplicate side effects</td></tr>
+        <tr><td><code>CONDUCTOR_TASK_ID</code></td><td>The task's ID, the same for every attempt: the key to de-duplicate side effects with</td></tr>
+        <tr><td><code>CONDUCTOR_ATTEMPT</code></td><td>The attempt number, from 1, different for every dispatch. Good for logs, not as part of an idempotency key</td></tr>
         <tr><td><code>CONDUCTOR_RETRY</code></td><td>How many retries came before this attempt</td></tr>
         <tr><td><code>CONDUCTOR_OUTPUT</code></td><td>A file: <code>key=value</code> lines written to it become the task's <strong>outputs</strong> (up to 64 KB; 4 KB for k8s tasks)</td></tr>
         <tr><td><code>TRACEPARENT</code></td><td>The W3C trace context, when tracing is on, so your code can join the trace</td></tr>
@@ -115,5 +115,5 @@ conductorctl -n team-a task list</code></pre>
 
     <h2 id="workflows">Workflows, schedules and waits</h2>
     <p>A <strong>workflow definition</strong> is a named, versioned DAG of steps written in YAML. A <strong>workflow run</strong> executes one version with some inputs; each step becomes a task (or a wait). If a step fails for good, completed steps are <strong>compensated</strong>: their undo actions run in reverse order, like a saga. See the <a href="{{link:workflows}}">workflow reference</a>.</p>
-    <p>A <strong>schedule</strong> starts a task or a workflow on a cron expression in a time zone, once per slot, with a misfire policy for slots missed while Conductor was down.</p>
+    <p>A <strong>schedule</strong> starts a task or a workflow on a cron expression in a time zone, once per slot, with a misfire policy for slots missed while Conductor was down. A <strong>webhook</strong> starts a workflow for each signed event from another service, such as GitHub or Stripe (see <a href="{{link:workflows#webhooks}}">webhooks</a>).</p>
     <p><strong>Approval</strong> and <strong>signal</strong> steps pause a run until a person approves or rejects, or another system sends data, holding no worker meanwhile. <strong>Agent</strong> steps let a model call tools in a loop, each call a checkpointed task. See <a href="{{link:ai}}">AI features</a>.</p>

@@ -13,11 +13,13 @@ import (
 
 // Agent run phases and roles of its tasks.
 const (
+	AgentTools = "tools" // waiting for its MCP servers to list their tools
 	AgentThink = "think" // waiting for the model's next turn
 	AgentAct   = "act"   // waiting for the turn's tool calls
 
 	AgentRoleLLM  = "llm"
 	AgentRoleTool = "tool"
+	AgentRoleList = "list" // the tools of an MCP server; its ToolCallID is the server
 )
 
 // AgentRun is a durable agent: its conversation and progress.
@@ -26,6 +28,7 @@ type AgentRun struct {
 	Namespace  string
 	WorkflowID uuid.UUID
 	StepID     uuid.UUID
+	Item       *int // only for CreateAgentRun: the item of a for_each step it is for
 	Spec       json.RawMessage
 	Messages   json.RawMessage
 	Turn       int
@@ -49,15 +52,22 @@ func scanAgentRun(row scanner) (*AgentRun, error) {
 	return r, err
 }
 
-// CreateAgentRun stores a new run and marks its step RUNNING.
+// CreateAgentRun stores a new run and marks its step (or item) RUNNING. It starts by
+// thinking unless it says otherwise.
 func (db *DB) CreateAgentRun(ctx context.Context, r AgentRun) (*AgentRun, error) {
 	out, err := scanAgentRun(db.q.QueryRowContext(ctx,
-		`INSERT INTO agent_runs (namespace, workflow_id, step_id, spec, messages, deadline)
-		 VALUES ($1, $2, $3, $4, $5, $6)
+		`INSERT INTO agent_runs (namespace, workflow_id, step_id, spec, messages, deadline, phase)
+		 VALUES ($1, $2, $3, $4, $5, $6, COALESCE(NULLIF($7, ''), 'think'))
 		 RETURNING `+agentColumns,
-		r.Namespace, r.WorkflowID, r.StepID, []byte(r.Spec), []byte(r.Messages), r.Deadline))
+		r.Namespace, r.WorkflowID, r.StepID, []byte(r.Spec), []byte(r.Messages), r.Deadline, r.Phase))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create agent run: %w", err)
+	}
+	if r.Item != nil {
+		if err := db.updateItem(ctx, `status = 'RUNNING', agent_run_id = $3`, r.StepID, *r.Item, out.ID); err != nil {
+			return nil, err
+		}
+		return out, nil
 	}
 	if _, err := db.q.ExecContext(ctx,
 		`UPDATE workflow_steps SET agent_run_id = $2, status = 'RUNNING', updated_at = NOW() WHERE id = $1`,
@@ -97,6 +107,14 @@ func (db *DB) SaveAgentRun(ctx context.Context, r *AgentRun) error {
 		r.ID, []byte(r.Messages), r.Turn, r.Phase, r.ToolCalls, r.Status, r.Answer, r.Error)
 	if err != nil {
 		return fmt.Errorf("failed to save agent run: %w", err)
+	}
+	return nil
+}
+
+// SaveAgentSpec replaces a run's spec, once its tools are known.
+func (db *DB) SaveAgentSpec(ctx context.Context, id uuid.UUID, spec json.RawMessage) error {
+	if _, err := db.q.ExecContext(ctx, `UPDATE agent_runs SET spec = $2 WHERE id = $1`, id, []byte(spec)); err != nil {
+		return fmt.Errorf("failed to save agent spec: %w", err)
 	}
 	return nil
 }

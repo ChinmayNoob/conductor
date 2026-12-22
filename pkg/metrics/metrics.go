@@ -74,6 +74,11 @@ var (
 		Help: "Schedule runs started.",
 	})
 
+	WebhookEvents = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: ns, Name: "webhook_events_total",
+		Help: "Webhook requests by what became of them: the API counts accepted, ignored, repeated and rejected, the leader started and failed.",
+	}, []string{"result"})
+
 	Pruned = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: ns, Name: "pruned_total",
 		Help: "Finished tasks and workflow runs deleted after the retention period.",

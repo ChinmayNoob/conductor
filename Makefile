@@ -1,7 +1,7 @@
 # Developer tasks. Tools that aren't commonly installed (protoc, golangci-lint)
 # run in Docker so every contributor gets the same versions.
 
-GOLANGCI_LINT_IMAGE ?= golangci/golangci-lint:v2.5.0
+GOLANGCI_LINT_IMAGE ?= golangci/golangci-lint:v2.13.2
 PROTOC_IMAGE        ?= conductor-protoc
 CONTROLLER_GEN      ?= go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.22.0
 COMPOSE             ?= docker compose

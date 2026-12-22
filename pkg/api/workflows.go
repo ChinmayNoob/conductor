@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"time"
 
@@ -18,12 +20,14 @@ import (
 // --- Definitions ---
 
 type definitionJSON struct {
-	Name        string               `json:"name"`
-	Version     int                  `json:"version"`
-	Description string               `json:"description,omitempty"`
-	Steps       int                  `json:"steps"`
-	CreatedAt   time.Time            `json:"created_at"`
-	Definition  *workflow.Definition `json:"definition,omitempty"`
+	Name        string                    `json:"name"`
+	Version     int                       `json:"version"`
+	Description string                    `json:"description,omitempty"`
+	Steps       int                       `json:"steps"`
+	Inputs      map[string]workflow.Input `json:"inputs,omitempty" doc:"Omitted if the workflow declares none and so accepts any."`
+	Tool        bool                      `json:"tool,omitempty" doc:"Whether AI tools see it as a tool of its own, over MCP."`
+	CreatedAt   time.Time                 `json:"created_at"`
+	Definition  *workflow.Definition      `json:"definition,omitempty"`
 }
 
 func toDefinitionJSON(d *db.Definition, full bool) (definitionJSON, error) {
@@ -31,7 +35,8 @@ func toDefinitionJSON(d *db.Definition, full bool) (definitionJSON, error) {
 	if err != nil {
 		return definitionJSON{}, err
 	}
-	out := definitionJSON{Name: d.Name, Version: d.Version, Description: def.Description, Steps: len(def.Steps), CreatedAt: d.CreatedAt}
+	out := definitionJSON{Name: d.Name, Version: d.Version, Description: def.Description, Steps: len(def.Steps),
+		Inputs: def.Inputs, Tool: def.Tool, CreatedAt: d.CreatedAt}
 	if full {
 		out.Definition = def
 	}
@@ -157,6 +162,8 @@ type stepJSON struct {
 	CompensationTaskStatus string            `json:"compensation_task_status,omitempty"`
 	Wait                   *waitJSON         `json:"wait,omitempty"` // approval and signal steps
 	AgentRunID             *uuid.UUID        `json:"agent_run_id,omitempty"`
+	Agent                  *agentStateJSON   `json:"agent,omitempty" doc:"For an agent step: how far its agent is."`
+	Items                  map[string]int    `json:"items,omitempty" doc:"For a step with for_each: how many of its items have each status."`
 }
 
 // waitJSON is what a waiting step waits for, and how it was decided.
@@ -168,7 +175,22 @@ type waitJSON struct {
 	DecidedBy string     `json:"decided_by,omitempty"`
 }
 
-func toWorkflowJSON(wf *db.Workflow, steps []*db.StepState) workflowJSON {
+// agentStateJSON is how far an agent is. Its conversation is a route of its
+// own.
+type agentStateJSON struct {
+	Turn      int    `json:"turn"`
+	Phase     string `json:"phase" doc:"think (a model call) or act (tool calls)."`
+	ToolCalls int    `json:"tool_calls"`
+}
+
+func agentOf(st *db.StepState) *agentStateJSON {
+	if st.AgentTurn == 0 {
+		return nil
+	}
+	return &agentStateJSON{Turn: st.AgentTurn, Phase: st.AgentPhase, ToolCalls: st.AgentToolCalls}
+}
+
+func toWorkflowJSON(wf *db.Workflow, steps []*db.StepState, items map[uuid.UUID]map[string]int) workflowJSON {
 	out := workflowJSON{
 		ID: wf.ID, Namespace: wf.Namespace, Workflow: wf.Type, Version: wf.DefinitionVersion, Status: wf.Status,
 		Input: wf.Input, ErrorMessage: wf.ErrorMessage, CancelRequested: wf.CancelRequested,
@@ -186,7 +208,7 @@ func toWorkflowJSON(wf *db.Workflow, steps []*db.StepState) workflowJSON {
 			Name: st.Name, Status: st.Status, DependsOn: deps[st.Name], TaskID: st.TaskID,
 			TaskStatus: st.TaskStatus, Error: st.TaskError, Outputs: st.Outputs,
 			CompensationTaskID: st.CompensationTaskID, CompensationTaskStatus: st.CompensationStatus,
-			Wait: waitOf(st), AgentRunID: st.AgentRunID,
+			Wait: waitOf(st), AgentRunID: st.AgentRunID, Agent: agentOf(st), Items: items[st.ID],
 		})
 	}
 	return out
@@ -228,6 +250,68 @@ func (s *Server) respondWithWorkflow(w http.ResponseWriter, r *http.Request, raw
 		writeError(w, http.StatusBadRequest, "invalid workflow ID")
 		return
 	}
+	out, err := s.loadWorkflow(r.Context(), namespace(r), id)
+	if err != nil {
+		s.internalError(w, "Failed to get workflow", err)
+		return
+	}
+	if out == nil {
+		writeError(w, http.StatusNotFound, "workflow not found")
+		return
+	}
+	writeJSON(w, code, out)
+}
+
+// loadWorkflow reads a run's detail view, or nil if the namespace has no
+// such run.
+func (s *Server) loadWorkflow(ctx context.Context, ns string, id uuid.UUID) (*workflowJSON, error) {
+	wf, err := s.db.GetWorkflow(ctx, id)
+	if err != nil || wf == nil || wf.Namespace != ns {
+		return nil, err
+	}
+	steps, err := s.db.GetStepStates(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	items, err := s.db.CountItems(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	spend, err := s.db.WorkflowSpend(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	out := toWorkflowJSON(wf, steps, items)
+	if spend.Tokens > 0 {
+		out.Spend = &spendJSON{Tokens: spend.Tokens, CostUSD: spend.CostUSD}
+	}
+	return &out, nil
+}
+
+func (s *Server) handleGetWorkflow(w http.ResponseWriter, r *http.Request) {
+	s.respondWithWorkflow(w, r, r.PathValue("id"), http.StatusOK)
+}
+
+// itemJSON is one item of a step with for_each.
+type itemJSON struct {
+	Index                  int               `json:"index"`
+	Value                  json.RawMessage   `json:"value"`
+	Status                 db.StepStatus     `json:"status"`
+	TaskID                 *uuid.UUID        `json:"task_id,omitempty"`
+	TaskStatus             string            `json:"task_status,omitempty"`
+	Error                  string            `json:"error,omitempty"`
+	Outputs                map[string]string `json:"outputs,omitempty"`
+	CompensationTaskID     *uuid.UUID        `json:"compensation_task_id,omitempty"`
+	CompensationTaskStatus string            `json:"compensation_task_status,omitempty"`
+	AgentRunID             *uuid.UUID        `json:"agent_run_id,omitempty"`
+}
+
+func (s *Server) handleListItems(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid workflow ID")
+		return
+	}
 	wf, err := s.db.GetWorkflow(r.Context(), id)
 	if err != nil {
 		s.internalError(w, "Failed to get workflow", err)
@@ -237,25 +321,28 @@ func (s *Server) respondWithWorkflow(w http.ResponseWriter, r *http.Request, raw
 		writeError(w, http.StatusNotFound, "workflow not found")
 		return
 	}
-	steps, err := s.db.GetStepStates(r.Context(), id)
+	steps, err := s.db.GetWorkflowSteps(r.Context(), id)
 	if err != nil {
 		s.internalError(w, "Failed to get workflow steps", err)
 		return
 	}
-	out := toWorkflowJSON(wf, steps)
-	spend, err := s.db.WorkflowSpend(r.Context(), id)
-	if err != nil {
-		s.internalError(w, "Failed to sum workflow spend", err)
+	at := slices.IndexFunc(steps, func(st *db.WorkflowStep) bool { return st.Name == r.PathValue("step") })
+	if at < 0 {
+		writeError(w, http.StatusNotFound, "the workflow has no such step")
 		return
 	}
-	if spend.Tokens > 0 {
-		out.Spend = &spendJSON{Tokens: spend.Tokens, CostUSD: spend.CostUSD}
+	items, err := s.db.GetStepItems(r.Context(), steps[at].ID, true)
+	if err != nil {
+		s.internalError(w, "Failed to list step items", err)
+		return
 	}
-	writeJSON(w, code, out)
-}
-
-func (s *Server) handleGetWorkflow(w http.ResponseWriter, r *http.Request) {
-	s.respondWithWorkflow(w, r, r.PathValue("id"), http.StatusOK)
+	out := make([]itemJSON, len(items))
+	for i, it := range items {
+		out[i] = itemJSON{Index: it.Index, Value: it.Value, Status: db.StepStatus(it.Status), TaskID: it.TaskID, TaskStatus: it.TaskStatus,
+			Error: it.Error, Outputs: it.Outputs, CompensationTaskID: it.CompensationTaskID,
+			CompensationTaskStatus: it.CompensationStatus, AgentRunID: it.AgentRunID}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleListWorkflows(w http.ResponseWriter, r *http.Request) {
@@ -273,7 +360,7 @@ func (s *Server) handleListWorkflows(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]workflowJSON, 0, len(workflows))
 	for _, wf := range workflows {
-		out = append(out, toWorkflowJSON(wf, nil))
+		out = append(out, toWorkflowJSON(wf, nil, nil))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -418,7 +505,7 @@ type agentRunJSON struct {
 type agentCallJSON struct {
 	TaskID     uuid.UUID     `json:"task_id"`
 	Turn       int           `json:"turn"`
-	Role       string        `json:"role" doc:"llm or tool."`
+	Role       string        `json:"role" doc:"llm, tool, or list for an MCP server's tools."`
 	ToolCallID string        `json:"tool_call_id,omitempty"`
 	Command    string        `json:"command"`
 	Status     db.TaskStatus `json:"status"`

@@ -113,6 +113,18 @@ func TestDeleteOldWorkflows(t *testing.T) {
 		run := must[*AgentRun](t)(db.CreateAgentRun(ctx, AgentRun{Namespace: "default", WorkflowID: wf.ID, StepID: steps[1].ID,
 			Spec: json.RawMessage(`{}`), Messages: json.RawMessage(`[]`)}))
 		finish(func(n *NewTask) { n.AgentRunID = &run.ID; n.AgentTurn = 1; n.AgentRole = "llm" })
+		if err := db.StartFanOut(ctx, wf.ID, steps[2].ID, []json.RawMessage{json.RawMessage(`"a"`), json.RawMessage(`"b"`)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.StartItem(ctx, steps[2].ID, 0, finish()); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.StartItemCompensation(ctx, steps[2].ID, 0, finish()); err != nil {
+			t.Fatal(err)
+		}
+		itemRun := 1
+		must[*AgentRun](t)(db.CreateAgentRun(ctx, AgentRun{Namespace: "default", WorkflowID: wf.ID, StepID: steps[2].ID, Item: &itemRun,
+			Spec: json.RawMessage(`{}`), Messages: json.RawMessage(`[]`)}))
 		if err := db.StartWait(ctx, steps[2].ID, Wait{Kind: WaitSignal, Signal: "go"}); err != nil {
 			t.Fatal(err)
 		}
@@ -121,7 +133,7 @@ func TestDeleteOldWorkflows(t *testing.T) {
 		must[*Signal](t)(db.TakeSignal(ctx, wf.ID, "go", steps[2].ID))
 		return wf.ID
 	}
-	tables := []string{"workflows", "workflow_steps", "workflow_signals", "agent_runs", "tasks", "task_attempts"}
+	tables := []string{"workflows", "workflow_steps", "workflow_step_items", "workflow_signals", "agent_runs", "tasks", "task_attempts"}
 	counts := func() map[string]int {
 		m := make(map[string]int)
 		for _, table := range tables {

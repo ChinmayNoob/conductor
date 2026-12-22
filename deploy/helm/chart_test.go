@@ -80,7 +80,7 @@ func TestDedicatedPoolScalesOnItsOwnTasks(t *testing.T) {
 	for _, want := range []string{
 		`value: "gpu=true,pool=gpu"`,
 		"name: CONDUCTOR_WORKER_EXCLUSIVE\n              value: pool",
-		`conductor_slot_demand('{\"gpu\":\"true\",\"pool\":\"gpu\",\"type.http\":\"true\",\"type.shell\":\"true\"}'::jsonb, '{\"pool\":\"gpu\"}'::jsonb)`,
+		`conductor_slot_demand('{\"gpu\":\"true\",\"pool\":\"gpu\",\"type.http\":\"true\",\"type.mcp\":\"true\",\"type.shell\":\"true\"}'::jsonb, '{\"pool\":\"gpu\"}'::jsonb)`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("rendered chart lacks %s", want)

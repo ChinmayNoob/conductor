@@ -1,6 +1,6 @@
 # One image for every component: `conductor coordinator|api|worker`.
 # The Go compiler runs natively and builds for the image's platform.
-FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
 WORKDIR /src
 
 COPY go.mod go.sum ./

@@ -46,7 +46,9 @@ Workflows:
   workflow defs                List definitions
   workflow show <name> [-version N]
   workflow start <name> [-input JSON] [-version N] [-key K] [-wait]
-  workflow get|watch|cancel <id>
+  workflow get|cancel <id>
+  workflow items <id> <step>   The items of a step with for_each
+  workflow watch [-logs] <id>  Follow a run live; -logs prints what its steps write
   workflow approve|reject <id> <step> [-comment C]
   workflow signal <id> <name> [-data JSON]
   approvals                    Approval steps waiting for a decision
@@ -57,6 +59,16 @@ Schedules:
                   (-cmd "..." [task flags] | -workflow NAME [-input JSON])
   schedule list
   schedule get|delete|pause|resume|trigger <name>
+
+Webhooks:
+  webhook create|update <name> -provider github|stripe|standard -workflow NAME
+                  [-input '{"pr": "${{ event.number }}"}'] [-event TYPE] [-match payload.field=value]
+                  [-secret S]  (or env CONDUCTOR_WEBHOOK_SECRET; made for you if omitted)
+  webhook list
+  webhook get|delete|pause|resume <name>
+  webhook events <name> [-limit N]   What it received, and what became of it
+  webhook event|replay <name> <id>   Show an event's payload; start its run again
+  webhook send <name> -event TYPE [-f payload.json]   Sign and send a test event
 
 AI assistant (needs a model, and ai_assist on the namespace):
   ai workflow "describe it" [-save]   Draft a workflow; -save asks before saving
@@ -77,6 +89,10 @@ Admin:
   apikey list
   apikey revoke <id>
 
+AI tools:
+  mcp                          Serve MCP over stdin and stdout, for Claude, Cursor
+                               and others (they can also use the API's /mcp directly)
+
   version                      Print conductorctl's version
 
 Global flags:
@@ -88,6 +104,7 @@ Global flags:
 
 type cli struct {
 	c      *client.Client
+	url    string
 	output string
 }
 
@@ -116,7 +133,7 @@ func main() {
 	if *ns != "" {
 		c = c.WithNamespace(*ns)
 	}
-	app := &cli{c: c, output: *output}
+	app := &cli{c: c, url: strings.TrimRight(*url, "/"), output: *output}
 	if err := app.run(ctx, args); err != nil {
 		fail(err)
 	}
@@ -127,6 +144,8 @@ func (a *cli) run(ctx context.Context, args []string) error {
 	case "version":
 		fmt.Println(version)
 		return nil
+	case "mcp":
+		return a.mcp(ctx)
 	case "stats":
 		return a.stats(ctx)
 	case "dlq":
@@ -181,8 +200,10 @@ func (a *cli) run(ctx context.Context, args []string) error {
 		return a.workflowStart(ctx, rest)
 	case "workflow get":
 		return id(func(x string) error { return a.printWorkflow(a.c.GetWorkflow(ctx, x)) })
+	case "workflow items":
+		return a.workflowItems(ctx, rest)
 	case "workflow watch":
-		return id(func(x string) error { return a.workflowWatch(ctx, x) })
+		return a.workflowWatchCmd(ctx, rest)
 	case "workflow cancel":
 		return id(func(x string) error { return a.printWorkflow(a.c.CancelWorkflow(ctx, x)) })
 	case "workflow approve", "workflow reject":
@@ -202,6 +223,30 @@ func (a *cli) run(ctx context.Context, args []string) error {
 		return id(func(x string) error { return a.done(a.c.DeleteSchedule(ctx, x), "deleted schedule "+x) })
 	case "schedule pause", "schedule resume", "schedule trigger":
 		return id(func(x string) error { return a.printSchedule(a.c.ScheduleAction(ctx, x, sub)) })
+
+	case "webhook create", "webhook update":
+		return a.webhookSave(ctx, sub, rest)
+	case "webhook list":
+		return a.webhookList(ctx)
+	case "webhook get":
+		return id(func(x string) error { return a.printWebhook(a.c.GetWebhook(ctx, x)) })
+	case "webhook delete":
+		return id(func(x string) error { return a.done(a.c.DeleteWebhook(ctx, x), "deleted webhook "+x) })
+	case "webhook pause", "webhook resume":
+		return id(func(x string) error { return a.printWebhook(a.c.WebhookAction(ctx, x, sub)) })
+	case "webhook events":
+		return a.webhookEvents(ctx, rest)
+	case "webhook event", "webhook replay":
+		pos, _, err := positional(rest, 2, "webhook "+sub+" <name> <event ID>")
+		if err != nil {
+			return err
+		}
+		if sub == "replay" {
+			return a.printWebhookEvent(a.c.ReplayWebhookEvent(ctx, pos[0], pos[1]))
+		}
+		return a.printWebhookEvent(a.c.GetWebhookEvent(ctx, pos[0], pos[1]))
+	case "webhook send":
+		return a.webhookSend(ctx, rest)
 
 	case "queue list":
 		return a.queueList(ctx)
@@ -264,14 +309,14 @@ func (m kv) Set(s string) error {
 func taskFlags(fs *flag.FlagSet) func() (client.TaskRequest, error) {
 	var req client.TaskRequest
 	env, labels, headers := kv{}, kv{}, kv{}
-	var url, method, body, image, cpu, memory, account, prompt, model, system, schema string
+	var url, method, body, image, cpu, memory, account, prompt, model, system, schema, server, tool, arguments string
 	retries := -1
-	fs.StringVar(&req.Type, "type", "", "shell (default), http, container, k8s or llm")
+	fs.StringVar(&req.Type, "type", "", "shell (default), http, container, k8s, llm or mcp")
 	fs.StringVar(&req.Command, "cmd", "", "shell command")
 	fs.StringVar(&url, "url", "", "http: URL")
 	fs.StringVar(&method, "method", "", "http: method (default GET)")
 	fs.StringVar(&body, "body", "", "http: request body")
-	fs.Var(headers, "header", "http: header K=V (repeatable)")
+	fs.Var(headers, "header", "http, mcp: header K=V (repeatable)")
 	fs.StringVar(&image, "image", "", "container, k8s: image")
 	fs.StringVar(&cpu, "cpu", "", "k8s: CPU request and limit, e.g. 500m")
 	fs.StringVar(&memory, "memory", "", "k8s: memory request and limit, e.g. 256Mi")
@@ -280,6 +325,9 @@ func taskFlags(fs *flag.FlagSet) func() (client.TaskRequest, error) {
 	fs.StringVar(&model, "model", "", "llm: model (default: the workers' CONDUCTOR_LLM_MODEL)")
 	fs.StringVar(&system, "system", "", "llm: system message")
 	fs.StringVar(&schema, "schema", "", "llm: JSON Schema (an object) the answer must match; its fields become outputs")
+	fs.StringVar(&server, "mcp", "", "mcp: the server's URL, or a command to run")
+	fs.StringVar(&tool, "tool", "", "mcp: the tool to call")
+	fs.StringVar(&arguments, "arguments", "", "mcp: the tool's arguments, a JSON object")
 	fs.Var(env, "env", "environment variable K=V (repeatable)")
 	fs.Var(labels, "label", "required worker label K=V (repeatable)")
 	fs.StringVar(&req.Queue, "queue", "", "queue name")
@@ -324,8 +372,21 @@ func taskFlags(fs *flag.FlagSet) func() (client.TaskRequest, error) {
 					return req, fmt.Errorf("-schema is not a JSON object: %w", err)
 				}
 			}
+		case server != "":
+			req.Type = "mcp"
+			req.MCP = &client.MCPSpec{Tool: tool}
+			if strings.HasPrefix(server, "http://") || strings.HasPrefix(server, "https://") {
+				req.MCP.URL, req.MCP.Headers = server, headers
+			} else {
+				req.MCP.Command = server
+			}
+			if arguments != "" {
+				if err := json.Unmarshal([]byte(arguments), &req.MCP.Arguments); err != nil {
+					return req, fmt.Errorf("-arguments is not a JSON object: %w", err)
+				}
+			}
 		case req.Command == "":
-			return req, errors.New("one of -cmd, -url, -image or -prompt is required")
+			return req, errors.New("one of -cmd, -url, -image, -prompt or -mcp is required")
 		}
 		return req, nil
 	}
@@ -538,7 +599,7 @@ func (a *cli) workflowStart(ctx context.Context, args []string) error {
 		return err
 	}
 	if *wait {
-		return a.workflowWatch(ctx, wf.ID)
+		return a.workflowWatch(ctx, wf.ID, false)
 	}
 	return a.printWorkflow(wf, nil)
 }
@@ -567,43 +628,108 @@ func (a *cli) workflowList(ctx context.Context, args []string) error {
 }
 
 // workflowWatch prints each change to a run until it finishes.
-func (a *cli) workflowWatch(ctx context.Context, id string) error {
+func (a *cli) workflowWatchCmd(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("workflow watch", flag.ExitOnError)
+	logs := fs.Bool("logs", false, "also print what the steps write, as they write it")
+	_ = fs.Parse(args)
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: conductorctl workflow watch [-logs] WORKFLOW_ID")
+	}
+	return a.workflowWatch(ctx, fs.Arg(0), *logs)
+}
+
+// workflowWatch follows a run until it ends, printing a line per change and,
+// with logs, its tasks' output.
+func (a *cli) workflowWatch(ctx context.Context, id string, logs bool) error {
 	last := ""
-	for {
-		wf, err := a.c.GetWorkflow(ctx, id)
-		if err != nil {
+	out := lineWriter{w: os.Stdout}
+	wf, err := a.c.WatchWorkflow(ctx, id, client.WatchOptions{
+		Run: func(wf *client.Workflow) {
+			if snap := workflowSnapshot(wf); a.output == "text" && snap != last {
+				out.endLine()
+				fmt.Printf("[%s] %s\n", time.Now().Format(time.TimeOnly), snap)
+				last = snap
+			}
+		},
+		Output: watchLogs(logs && a.output == "text", &out),
+	})
+	if err != nil {
+		return err
+	}
+	out.endLine()
+	if a.output == "json" {
+		if err := printJSON(wf); err != nil {
 			return err
 		}
-		if a.output == "json" {
-			if wf.Done() {
-				return printJSON(wf)
-			}
-		} else if snap := workflowSnapshot(wf); snap != last {
-			fmt.Printf("[%s] %s\n", time.Now().Format(time.TimeOnly), snap)
-			last = snap
+	} else {
+		fmt.Println()
+		_ = a.printWorkflow(wf, nil)
+	}
+	if wf.Status != "COMPLETED" {
+		return fmt.Errorf("workflow %s", strings.ToLower(wf.Status))
+	}
+	return nil
+}
+
+func watchLogs(on bool, out *lineWriter) func(client.TaskOutput) {
+	if !on {
+		return nil
+	}
+	return func(o client.TaskOutput) {
+		who := o.Step
+		if o.Item != nil {
+			who += fmt.Sprintf("[%d]", *o.Item)
 		}
-		if wf.Done() {
-			if a.output == "text" {
-				fmt.Println()
-				_ = a.printWorkflow(wf, nil)
-			}
-			if wf.Status != "COMPLETED" {
-				return fmt.Errorf("workflow %s", strings.ToLower(wf.Status))
-			}
-			return nil
+		switch {
+		case o.Undo:
+			who += " (undo)"
+		case o.Role == "llm":
+			who += fmt.Sprintf(" (turn %d)", o.Turn)
+		case o.Role != "":
+			who += fmt.Sprintf(" (turn %d, tool)", o.Turn)
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(500 * time.Millisecond):
+		if o.Attempt > 1 {
+			who += fmt.Sprintf(" (attempt %d)", o.Attempt)
 		}
+		out.write(who, o.Text)
+	}
+}
+
+// lineWriter prints the output of several tasks at once, each line after the
+// name of who wrote it. A line grows as long as nobody else has a word.
+type lineWriter struct {
+	w    io.Writer
+	open string // whose unfinished line is the last one, if any
+}
+
+func (l *lineWriter) write(who, text string) {
+	for _, part := range strings.SplitAfter(text, "\n") {
+		if part == "" {
+			continue
+		}
+		if l.open != who {
+			l.endLine()
+			fmt.Fprintf(l.w, "  %s | ", who)
+		}
+		fmt.Fprint(l.w, part)
+		l.open = who
+		if strings.HasSuffix(part, "\n") {
+			l.open = ""
+		}
+	}
+}
+
+func (l *lineWriter) endLine() {
+	if l.open != "" {
+		fmt.Fprintln(l.w)
+		l.open = ""
 	}
 }
 
 func workflowSnapshot(wf *client.Workflow) string {
 	parts := make([]string, 0, len(wf.Steps))
 	for _, s := range wf.Steps {
-		parts = append(parts, s.Name+"="+s.Status)
+		parts = append(parts, s.Name+"="+s.Progress())
 	}
 	return fmt.Sprintf("%-12s %s", wf.Status, strings.Join(parts, "  "))
 }
@@ -631,7 +757,7 @@ func (a *cli) printWorkflow(wf *client.Workflow, err error) error {
 			if after == "" {
 				after = "-"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Name, s.Status, after, truncate(formatMap(s.Outputs), 60))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Name, s.Progress(), after, truncate(formatMap(s.Outputs), 60))
 		}
 		return tw.Flush()
 	}
@@ -1060,6 +1186,33 @@ func (a *cli) workflowDecide(ctx context.Context, approve bool, args []string) e
 		return a.printWorkflow(a.c.ApproveStep(ctx, pos[0], pos[1], *comment))
 	}
 	return a.printWorkflow(a.c.RejectStep(ctx, pos[0], pos[1], *comment))
+}
+
+// workflowItems lists the items of a step with for_each.
+func (a *cli) workflowItems(ctx context.Context, args []string) error {
+	pos, _, err := positional(args, 2, "workflow items <id> <step>")
+	if err != nil {
+		return err
+	}
+	items, err := a.c.StepItems(ctx, pos[0], pos[1])
+	if err != nil {
+		return err
+	}
+	if a.output == "json" {
+		return printJSON(items)
+	}
+	tw := table("ITEM", "VALUE", "STATUS", "TASK", "RESULT")
+	for _, it := range items {
+		id, result := it.TaskID, formatMap(it.Outputs)
+		if id == "" {
+			id = "-"
+		}
+		if it.Error != "" {
+			result = it.Error
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\n", it.Index, truncate(string(it.Value), 40), it.Status, id, truncate(result, 60))
+	}
+	return tw.Flush()
 }
 
 func (a *cli) workflowSignal(ctx context.Context, args []string) error {

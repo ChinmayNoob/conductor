@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -25,13 +26,15 @@ type result struct {
 
 // runLLM asks the model for one completion. The answer is the output; with
 // a schema, the JSON object's top-level fields become outputs, otherwise
-// the answer is the "text" output, so later steps can use either.
-func (s *Server) runLLM(ctx context.Context, specJSON []byte, timeout time.Duration) (result, error) {
+// the answer is the "text" output, so later steps can use either. live gets
+// the answer while the model writes it.
+func (s *Server) runLLM(ctx context.Context, specJSON []byte, timeout time.Duration, live io.Writer) (result, error) {
 	var spec workflow.LLMSpec
 	if err := json.Unmarshal(specJSON, &spec); err != nil {
 		return result{}, permanent(fmt.Errorf("invalid llm spec: %w", err))
 	}
-	req := llm.Request{Model: spec.Model, MaxTokens: spec.MaxTokens, Temperature: spec.Temperature, Tools: spec.Tools}
+	req := llm.Request{Model: spec.Model, MaxTokens: spec.MaxTokens, Temperature: spec.Temperature, Tools: spec.Tools,
+		OnText: func(text string) { _, _ = io.WriteString(live, text) }}
 	agentTurn := len(spec.Messages) > 0
 	switch {
 	case agentTurn:

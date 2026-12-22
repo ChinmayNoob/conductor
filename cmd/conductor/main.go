@@ -77,6 +77,7 @@ func main() {
 		os.Exit(1)
 	}
 	log := logging.Setup(cmd, cfg.LogLevel, cfg.LogFormat)
+	app.Version = version
 	log.Info("Starting", "version", version)
 	cfg.WarnInsecure(log)
 

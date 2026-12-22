@@ -26,8 +26,11 @@ import (
 	"github.com/ChinmayNoob/conductor/pkg/llm"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -38,6 +41,7 @@ const (
 	TypeContainer = "container"
 	TypeK8s       = "k8s" // a Kubernetes pod
 	TypeLLM       = "llm"
+	TypeMCP       = "mcp" // a tool of an MCP server
 	// Waiting steps run no task: they wait for a person or a signal.
 	TypeApproval = "approval"
 	TypeSignal   = "signal"
@@ -51,12 +55,14 @@ var (
 )
 
 type Definition struct {
-	Name        string           `yaml:"name" json:"name"`
-	Description string           `yaml:"description,omitempty" json:"description,omitempty"`
-	Inputs      map[string]Input `yaml:"inputs,omitempty" json:"inputs,omitempty"`
-	Defaults    Options          `yaml:"defaults,omitempty" json:"defaults,omitempty"`
-	Budget      *Budget          `yaml:"budget,omitempty" json:"budget,omitempty"`
-	Steps       []Step           `yaml:"steps" json:"steps"`
+	Name        string `yaml:"name" json:"name"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+	// Tool offers the workflow to AI tools as a tool of its own, over MCP.
+	Tool     bool             `yaml:"tool,omitempty" json:"tool,omitempty"`
+	Inputs   map[string]Input `yaml:"inputs,omitempty" json:"inputs,omitempty"`
+	Defaults Options          `yaml:"defaults,omitempty" json:"defaults,omitempty"`
+	Budget   *Budget          `yaml:"budget,omitempty" json:"budget,omitempty"`
+	Steps    []Step           `yaml:"steps" json:"steps"`
 }
 
 // Input declares a workflow input. When a definition declares inputs, runs
@@ -85,6 +91,7 @@ type Action struct {
 	Container *ContainerSpec    `yaml:"container,omitempty" json:"container,omitempty"`
 	K8s       *K8sSpec          `yaml:"k8s,omitempty" json:"k8s,omitempty"`
 	LLM       *LLMSpec          `yaml:"llm,omitempty" json:"llm,omitempty"`
+	MCP       *MCPSpec          `yaml:"mcp,omitempty" json:"mcp,omitempty"`
 	Approval  *ApprovalSpec     `yaml:"approval,omitempty" json:"approval,omitempty"`
 	Signal    *SignalSpec       `yaml:"signal,omitempty" json:"signal,omitempty"`
 	Agent     *AgentSpec        `yaml:"agent,omitempty" json:"agent,omitempty"`
@@ -138,6 +145,7 @@ type AgentSpec struct {
 	System      string      `yaml:"system,omitempty" json:"system,omitempty"`
 	Prompt      string      `yaml:"prompt" json:"prompt"`
 	Tools       []AgentTool `yaml:"tools,omitempty" json:"tools,omitempty"`
+	MCP         []AgentMCP  `yaml:"mcp,omitempty" json:"mcp,omitempty"`               // servers whose tools it may also call
 	MaxTokens   int         `yaml:"max_tokens,omitempty" json:"max_tokens,omitempty"` // per model call
 	Temperature *float64    `yaml:"temperature,omitempty" json:"temperature,omitempty"`
 	// Limits on the whole run.
@@ -254,11 +262,18 @@ func ValidateK8s(k *K8sSpec) error {
 }
 
 type Step struct {
-	Name       string   `yaml:"name" json:"name"`
-	DependsOn  []string `yaml:"depends_on,omitempty" json:"depends_on,omitempty"`
-	Action     `yaml:",inline"`
-	Compensate *Compensation `yaml:"compensate,omitempty" json:"compensate,omitempty"`
-	Options    `yaml:",inline"`
+	Name      string   `yaml:"name" json:"name"`
+	DependsOn []string `yaml:"depends_on,omitempty" json:"depends_on,omitempty"`
+	// ForEach runs the step once per item of a list: a YAML list, or an
+	// expression that gives a JSON one. At most MaxParallel items (default
+	// 20) run at once, and the step fails once more than MaxFailures (default
+	// 0) have failed. See foreach.go.
+	ForEach     any `yaml:"for_each,omitempty" json:"for_each,omitempty"`
+	MaxParallel int `yaml:"max_parallel,omitempty" json:"max_parallel,omitempty"`
+	MaxFailures int `yaml:"max_failures,omitempty" json:"max_failures,omitempty"`
+	Action      `yaml:",inline"`
+	Compensate  *Compensation `yaml:"compensate,omitempty" json:"compensate,omitempty"`
+	Options     `yaml:",inline"`
 }
 
 // Compensation undoes a step. In YAML it may be a plain string, shorthand for
@@ -328,6 +343,9 @@ func (d *Duration) set(v any) error {
 // Parse decodes and validates a definition from YAML or JSON (JSON is YAML).
 // Unknown fields are rejected so typos don't silently do nothing.
 func Parse(data []byte) (*Definition, error) {
+	if json.Valid(data) {
+		data = jsonToYAML(data)
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	var d Definition
@@ -338,6 +356,50 @@ func Parse(data []byte) (*Definition, error) {
 		return nil, err
 	}
 	return &d, nil
+}
+
+// jsonToYAML rewrites the few things valid in JSON that YAML refuses or reads
+// differently: characters escaped as two halves (\ud83d\ude00), which many
+// JSON encoders write for emoji, escaped slashes, and unescaped control
+// characters above U+007E, of which it takes U+0085 for a line break.
+func jsonToYAML(data []byte) []byte {
+	out := make([]byte, 0, len(data))
+	for i := 0; i < len(data); {
+		if data[i] == '\\' { // valid JSON: something follows
+			if r := utf16.DecodeRune(escaped(data[i:]), escaped(data[min(i+6, len(data)):])); r != utf8.RuneError {
+				out = utf8.AppendRune(out, r)
+				i += 12
+				continue
+			}
+			if data[i+1] == '/' {
+				out = append(out, '/')
+			} else {
+				out = append(out, data[i], data[i+1])
+			}
+			i += 2
+			continue
+		}
+		r, n := utf8.DecodeRune(data[i:])
+		if r >= 0x7f && r <= 0x9f || r == 0xfeff || r == 0xfffe || r == 0xffff {
+			out = fmt.Appendf(out, "\\u%04x", r)
+		} else {
+			out = append(out, data[i:i+n]...)
+		}
+		i += n
+	}
+	return out
+}
+
+// escaped returns the UTF-16 unit that b starts with as \uXXXX, or 0.
+func escaped(b []byte) rune {
+	if len(b) < 6 || b[0] != '\\' || b[1] != 'u' {
+		return 0
+	}
+	u, err := strconv.ParseUint(string(b[2:6]), 16, 16)
+	if err != nil {
+		return 0
+	}
+	return rune(u)
 }
 
 // FromJSON decodes a stored definition snapshot.
@@ -397,6 +459,9 @@ func (d *Definition) Validate() error {
 	if !nameRe.MatchString(d.Name) {
 		add("name %q must be lowercase letters, digits, '-' or '_' (max 63)", d.Name)
 	}
+	if d.Tool && strings.TrimSpace(d.Description) == "" {
+		add("a workflow with 'tool: true' needs a description: it tells the model when to use it")
+	}
 	for name := range d.Inputs {
 		if !envKeyRe.MatchString(name) {
 			add("input %q must be a valid identifier (letters, digits, '_')", name)
@@ -443,13 +508,17 @@ func (d *Definition) Validate() error {
 
 	for _, s := range d.Steps {
 		where := fmt.Sprintf("step %q", s.Name)
-		visible := d.ancestors(s.Name)
+		visible := scope{steps: d.ancestors(s.Name)}
+		if err := d.validateForEach(s, visible.steps); err != nil {
+			errs = append(errs, err)
+		}
+		visible.item = s.ForEach != nil
 		if err := d.validateAction(s.Action, where, visible); err != nil {
 			errs = append(errs, err)
 		}
 		if s.Compensate != nil {
 			// A compensation runs after its own step, so it may use its outputs.
-			visible[s.Name] = true
+			visible.steps[s.Name] = true
 			if err := d.validateAction(s.Compensate.Action, where+" compensation", visible); err != nil {
 				errs = append(errs, err)
 			}
@@ -461,18 +530,18 @@ func (d *Definition) Validate() error {
 	return joinErrors(errs)
 }
 
-func (d *Definition) validateAction(a Action, where string, visibleSteps map[string]bool) error {
+func (d *Definition) validateAction(a Action, where string, visible scope) error {
 	var errs []error
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(where+": "+format, args...)) }
 	checkExpr := func(field, s string) {
 		for _, ref := range findRefs(s) {
-			if err := d.checkRef(ref, visibleSteps); err != nil {
+			if err := d.checkRef(ref, visible); err != nil {
 				add("%s: %v", field, err)
 			}
 		}
 	}
 
-	switch a.typ() {
+	switch a.Kind() {
 	case TypeShell:
 		if strings.TrimSpace(a.Run) == "" {
 			add("'run' is required for shell steps")
@@ -529,6 +598,15 @@ func (d *Definition) validateAction(a Action, where string, visibleSteps map[str
 		}
 		checkExpr("llm.prompt", a.LLM.Prompt)
 		checkExpr("llm.system", a.LLM.System)
+	case TypeMCP:
+		if a.MCP == nil {
+			add("mcp steps need 'mcp.tool' and 'mcp.url' or 'mcp.command'")
+			break
+		}
+		if err := ValidateMCP(a.MCP); err != nil {
+			add("mcp: %v", err)
+		}
+		eachString("mcp.arguments", a.MCP.Arguments, checkExpr)
 	case TypeApproval:
 		if a.Approval != nil {
 			if o := a.Approval.OnTimeout; o != "" && o != "approve" && o != "reject" {
@@ -558,10 +636,10 @@ func (d *Definition) validateAction(a Action, where string, visibleSteps map[str
 		checkExpr("agent.prompt", a.Agent.Prompt)
 		checkExpr("agent.system", a.Agent.System)
 	default:
-		add("unknown type %q (want shell, http, container, k8s, llm, approval, signal or agent)", a.Type)
+		add("unknown type %q (want shell, http, container, k8s, llm, mcp, approval, signal or agent)", a.Type)
 	}
 	// Each type has its own settings, and only those.
-	if own, ok := typeSettings[a.typ()]; ok {
+	if own, ok := typeSettings[a.Kind()]; ok {
 		var others []string
 		for _, key := range a.settings() {
 			if key != own {
@@ -569,7 +647,7 @@ func (d *Definition) validateAction(a Action, where string, visibleSteps map[str
 			}
 		}
 		if len(others) > 0 {
-			add("%s steps cannot have %s", a.typ(), strings.Join(others, ", "))
+			add("%s steps cannot have %s", a.Kind(), strings.Join(others, ", "))
 		}
 	}
 
@@ -584,7 +662,7 @@ func (d *Definition) validateAction(a Action, where string, visibleSteps map[str
 
 // typeSettings names the key holding each type's settings.
 var typeSettings = map[string]string{
-	TypeShell: "run", TypeHTTP: "http", TypeContainer: "container", TypeK8s: "k8s", TypeLLM: "llm",
+	TypeShell: "run", TypeHTTP: "http", TypeContainer: "container", TypeK8s: "k8s", TypeLLM: "llm", TypeMCP: "mcp",
 	TypeApproval: "approval", TypeSignal: "signal", TypeAgent: "agent",
 }
 
@@ -596,7 +674,7 @@ func (a Action) settings() []string {
 		set bool
 	}{
 		{"agent", a.Agent != nil}, {"approval", a.Approval != nil}, {"container", a.Container != nil},
-		{"http", a.HTTP != nil}, {"k8s", a.K8s != nil}, {"llm", a.LLM != nil}, {"run", a.Run != ""},
+		{"http", a.HTTP != nil}, {"k8s", a.K8s != nil}, {"llm", a.LLM != nil}, {"mcp", a.MCP != nil}, {"run", a.Run != ""},
 		{"signal", a.Signal != nil},
 	} {
 		if s.set {
@@ -606,11 +684,20 @@ func (a Action) settings() []string {
 	return keys
 }
 
-func (a Action) typ() string {
-	if a.Type == "" {
-		return TypeShell
+// Kind is the action's type. It needn't be written when the settings say it:
+// a step with only llm settings is an llm step.
+func (a Action) Kind() string {
+	if a.Type != "" {
+		return a.Type
 	}
-	return a.Type
+	if set := a.settings(); len(set) == 1 {
+		for typ, key := range typeSettings {
+			if key == set[0] {
+				return typ
+			}
+		}
+	}
+	return TypeShell
 }
 
 func (o Options) validate(where string) error {
@@ -738,6 +825,9 @@ func validateAgent(a *AgentSpec) error {
 				add("%s: parameters must be a JSON Schema with type: object", where)
 			}
 		}
+	}
+	if err := validateAgentMCP(a.MCP); err != nil {
+		errs = append(errs, err)
 	}
 	if a.MaxTurns < 0 || a.MaxTurns > 100 {
 		add("agent.max_turns must be between 1 and 100")

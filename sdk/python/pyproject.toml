@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+# The distribution's name is only here. The import name is only the name of
+# the directory below src; the package itself uses relative imports. hatchling
+# finds that directory because the two names match, so rename both together.
+name = "conductor-client"
+version = "0.1.0"
+description = "Client for Conductor, a durable task and workflow engine on Postgres"
+readme = "README.md"
+license = "Apache-2.0"
+authors = [{ name = "Conductor contributors" }]
+requires-python = ">=3.10"
+dependencies = ["httpx>=0.27,<1"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Framework :: AsyncIO",
+  "Programming Language :: Python :: 3",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Source = "https://github.com/ChinmayNoob/conductor"
+
+[dependency-groups]
+dev = ["mypy>=1.13", "pytest>=8", "ruff>=0.8"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RET", "PT", "ASYNC"]
+ignore = [
+  "ASYNC109", # a timeout argument is part of the interface here
+]
+
+[tool.ruff.lint.per-file-ignores]
+# These classes have a method named list, so they need another name for the type.
+"src/*/_async_client.py" = ["UP006", "UP035"]
+"src/*/_client.py" = ["UP006", "UP035", "UP028"]
+
+[tool.mypy]
+strict = true
+python_version = "3.10"
+files = ["src", "tests", "scripts", "../../examples/python"]
+mypy_path = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

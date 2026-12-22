@@ -284,7 +284,10 @@ type StepState struct {
 	WaitDeadline *time.Time
 	DecidedBy    string
 	// Agent steps: the run (its status is reported as TaskStatus).
-	AgentRunID *uuid.UUID
+	AgentRunID     *uuid.UUID
+	AgentTurn      int
+	AgentPhase     string
+	AgentToolCalls int
 }
 
 func (db *DB) GetStepStates(ctx context.Context, workflowID uuid.UUID) ([]*StepState, error) {
@@ -298,7 +301,8 @@ func (db *DB) GetStepStates(ctx context.Context, workflowID uuid.UUID) ([]*StepS
 		        COALESCE(t.outputs, s.step_outputs, CASE WHEN a.answer IS NOT NULL THEN jsonb_build_object('answer', a.answer) END, '{}'),
 		        COALESCE(c.status::text, ''),
 		        COALESCE(s.wait_kind, ''), COALESCE(s.wait_message, s.wait_signal, ''), s.wait_deadline,
-		        COALESCE(s.decided_by, ''), s.agent_run_id, COALESCE(t.cancel_requested, false)
+		        COALESCE(s.decided_by, ''), s.agent_run_id, COALESCE(t.cancel_requested, false),
+		        COALESCE(a.turn, 0), COALESCE(a.phase, ''), COALESCE(a.tool_calls, 0)
 		 FROM workflow_steps s
 		 LEFT JOIN tasks t ON t.id = s.task_id
 		 LEFT JOIN tasks c ON c.id = s.compensation_task_id
@@ -315,7 +319,8 @@ func (db *DB) GetStepStates(ctx context.Context, workflowID uuid.UUID) ([]*StepS
 		s := &StepState{}
 		if err := rows.Scan(&s.ID, &s.WorkflowID, &s.StepNumber, &s.Name, &s.TaskID, &s.CompensationTaskID,
 			&s.Status, &s.CreatedAt, &s.UpdatedAt, &s.TaskStatus, &s.TaskError, &s.Outputs,
-			&s.CompensationStatus, &s.WaitKind, &s.WaitMessage, &s.WaitDeadline, &s.DecidedBy, &s.AgentRunID, &s.CancelRequested); err != nil {
+			&s.CompensationStatus, &s.WaitKind, &s.WaitMessage, &s.WaitDeadline, &s.DecidedBy, &s.AgentRunID, &s.CancelRequested,
+			&s.AgentTurn, &s.AgentPhase, &s.AgentToolCalls); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

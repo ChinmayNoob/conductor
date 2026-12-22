@@ -109,7 +109,11 @@ func dryRun(def *workflow.Definition) [][]DraftStep {
 			var wave []DraftStep
 			for _, name := range plan.Start {
 				step := DraftStep{Name: name, Type: stepType(def, name)}
-				if spec, err := def.StepTask(name, workflow.Context{Inputs: placeholderInputs(def), Outputs: map[string]map[string]string{}}); err == nil {
+				ctx := workflow.Context{Inputs: placeholderInputs(def), Outputs: map[string]map[string]string{}}
+				if def.IsFanOut(name) {
+					ctx.Item = &workflow.Item{Value: []byte(`"<item>"`)}
+				}
+				if spec, err := def.StepTask(name, ctx); err == nil {
 					step.Summary = head(spec.Command, 120)
 				}
 				wave = append(wave, step)
@@ -138,26 +142,7 @@ func placeholderInputs(def *workflow.Definition) map[string]string {
 func stepType(def *workflow.Definition, name string) string {
 	for _, s := range def.Steps {
 		if s.Name == name {
-			if s.Type != "" {
-				return s.Type
-			}
-			switch {
-			case s.HTTP != nil:
-				return workflow.TypeHTTP
-			case s.Container != nil:
-				return workflow.TypeContainer
-			case s.K8s != nil:
-				return workflow.TypeK8s
-			case s.LLM != nil:
-				return workflow.TypeLLM
-			case s.Approval != nil:
-				return workflow.TypeApproval
-			case s.Signal != nil:
-				return workflow.TypeSignal
-			case s.Agent != nil:
-				return workflow.TypeAgent
-			}
-			return workflow.TypeShell
+			return s.Kind()
 		}
 	}
 	return ""
@@ -194,6 +179,12 @@ func warnings(def *workflow.Definition) []string {
 			for _, t := range s.Agent.Tools {
 				check("agent tool "+t.Name, t.Run)
 			}
+			for _, m := range s.Agent.MCP {
+				check("agent MCP server "+m.Name, m.Command)
+			}
+		}
+		if s.MCP != nil {
+			check("step "+s.Name, s.MCP.Command)
 		}
 		if s.HTTP != nil && strings.HasPrefix(strings.ToLower(s.HTTP.URL), "http://") {
 			out = append(out, fmt.Sprintf("step %s: calls a URL without TLS", s.Name))

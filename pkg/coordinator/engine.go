@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/ChinmayNoob/conductor/examples"
@@ -133,8 +134,16 @@ func (s *Server) CancelWorkflow(ctx context.Context, req *grpcapi.CancelWorkflow
 // reconcile advances a workflow run as far as it can go right now. It loads
 // the run under a row lock, asks workflow.Reconcile what to do, applies that
 // plan, and repeats until the plan is empty. The lock serializes reconciles of
-// the same run, e.g. when two parallel steps finish at once.
+// the same run, e.g. when two parallel steps finish at once; within one
+// coordinator such calls share a pass instead (see rounds).
 func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
+	// Others may be waiting for this pass, so it doesn't end with its caller.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	s.reconciling.do(wfID, func() { s.reconcileNow(ctx, wfID) })
+}
+
+func (s *Server) reconcileNow(ctx context.Context, wfID uuid.UUID) {
 	log := s.log.With("workflow_id", wfID)
 	var toKill []uuid.UUID
 	var spans []tracing.Finished
@@ -167,7 +176,7 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 			return fmt.Errorf("invalid workflow input: %w", err)
 		}
 
-		for range 50 {
+		for range 50 + workflow.MaxItems {
 			states, err := tx.GetStepStates(ctx, wf.ID)
 			if err != nil {
 				return err
@@ -176,6 +185,7 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 			run := workflow.RunState{Status: string(wf.Status), CancelRequested: wf.CancelRequested,
 				Steps: make(map[string]workflow.StepState, len(states))}
 			outputs := make(map[string]map[string]string)
+			fanOuts := make(map[string]*fanOut)
 			for _, st := range states {
 				byName[st.Name] = st
 				run.Steps[st.Name] = workflow.StepState{
@@ -186,6 +196,15 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 					Cancelling:         st.CancelRequested,
 				}
 				outputs[st.Name] = st.Outputs
+				if !def.IsFanOut(st.Name) || st.Status == workflow.StepPending {
+					continue
+				}
+				f, err := loadFanOut(ctx, tx, def, st)
+				if err != nil {
+					return err
+				}
+				fanOuts[st.Name], outputs[st.Name] = f, st.Outputs
+				run.Steps[st.Name] = f.stepState(run.Steps[st.Name])
 			}
 
 			if def.Budget != nil && wf.Status == db.WorkflowRunning {
@@ -196,13 +215,14 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 				run.Abort = def.Budget.Exceeded(spend.Tokens, spend.CostUSD)
 			}
 			plan := workflow.Reconcile(def, run)
-			if plan.Empty() {
+			if plan.Empty() && !slices.ContainsFunc(states, func(st *db.StepState) bool { return !fanOuts[st.Name].empty() }) {
 				// Steps asked to stop: (re)send the kill on every pass until
 				// their worker answers, in case an earlier one got lost.
 				for _, st := range states {
 					if st.CancelRequested && st.Status == workflow.StepRunning && st.TaskID != nil {
 						toKill = append(toKill, *st.TaskID)
 					}
+					toKill = append(toKill, fanOuts[st.Name].stopping()...)
 				}
 				return tx.TouchWorkflow(ctx, wf.ID)
 			}
@@ -236,7 +256,14 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 			exprCtx := workflow.Context{WorkflowID: wf.ID.String(), Inputs: inputs, Outputs: outputs}
 			for _, name := range plan.Start {
 				step := byName[name]
-				spec, err := def.StepTask(name, exprCtx)
+				var spec *workflow.TaskSpec
+				var items []json.RawMessage
+				var err error
+				if def.IsFanOut(name) {
+					items, err = def.Items(name, exprCtx)
+				} else {
+					spec, err = def.StepTask(name, exprCtx)
+				}
 				if err == nil {
 					err = refused[name]
 				}
@@ -253,8 +280,15 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 					}
 					continue
 				}
+				if spec == nil {
+					if err := tx.StartFanOut(ctx, wf.ID, step.ID, items); err != nil {
+						return stepError{name, err}
+					}
+					log.Info("Workflow step started", "step", name, "items", len(items))
+					continue
+				}
 				if spec.Agent != nil {
-					if err := s.startAgent(ctx, tx, wf, step, spec); err != nil {
+					if err := s.startAgent(ctx, tx, wf, step, nil, spec); err != nil {
 						return stepError{name, err}
 					}
 					createdTasks = true
@@ -298,6 +332,14 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 
 			for _, name := range plan.Compensate {
 				step := byName[name]
+				if def.IsFanOut(name) {
+					// The next pass undoes its items.
+					if err := tx.UpdateStepStatus(ctx, step.ID, workflow.StepCompensating); err != nil {
+						return err
+					}
+					log.Info("Compensating workflow step", "step", name)
+					continue
+				}
 				spec, err := def.CompensationTask(name, exprCtx)
 				if err == nil {
 					err = refused[name]
@@ -330,6 +372,14 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 					}
 					continue
 				}
+				if def.IsFanOut(name) {
+					// The next pass stops its items, and undoes those that are done.
+					if err := tx.UpdateStepStatus(ctx, step.ID, workflow.StepCancelled); err != nil {
+						return err
+					}
+					log.Info("Workflow step cancelled", "step", name)
+					continue
+				}
 				if step.AgentRunID != nil {
 					kill, ended, err := cancelAgent(ctx, tx, wf, *step.AgentRunID)
 					if err != nil {
@@ -358,8 +408,22 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 				}
 				log.Info("Workflow step cancelled", "step", name)
 			}
+
+			for _, st := range states {
+				f := fanOuts[st.Name]
+				if f.empty() {
+					continue
+				}
+				did, err := s.advanceFanOut(ctx, tx, wf, def, exprCtx, f, refused)
+				if err != nil {
+					return err
+				}
+				toKill, spans = append(toKill, did.kill...), append(spans, did.spans...)
+				createdTasks = createdTasks || did.created
+				compensations += did.compensations
+			}
 		}
-		return fmt.Errorf("workflow did not settle after 50 passes")
+		return fmt.Errorf("workflow did not settle")
 	}
 
 	var err error
@@ -433,6 +497,8 @@ func (s *Server) createStepTask(ctx context.Context, tx *db.DB, wf *db.Workflow,
 		detail = spec.K8s
 	case spec.LLM != nil:
 		detail = spec.LLM
+	case spec.MCP != nil:
+		detail = spec.MCP
 	}
 	if detail != nil {
 		b, err := json.Marshal(detail)

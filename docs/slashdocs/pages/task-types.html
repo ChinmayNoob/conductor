@@ -24,6 +24,9 @@
   timeout: 30m</code></pre>
     <p>The command runs with <code>sh -c</code> on the worker, as the worker's unprivileged user, in the minimal task environment. Cancellation and timeouts kill its whole process group. As a standalone task: <code>conductorctl task submit -cmd '...'</code>.</p>
 
+    <h3 id="python">Python scripts</h3>
+    <p>With the package in <code>sdk/python</code>, <code>from conductor_client import task</code> gives a script <code>task.input("order_id")</code>, <code>task.output(charge_id=...)</code> and <code>task.idempotency_key()</code>, which is the task's ID and so the same for every attempt. An output is one line: text with line breaks is refused, publish <code>json.dumps(text)</code> instead. The package must be installed where the worker runs the script.</p>
+
     <h2 id="http">http</h2>
 <pre><code>- name: notify
   type: http
@@ -84,6 +87,25 @@
     temperature: 0</code></pre>
     <p>One call to a Chat Completions API (OpenAI, or any compatible server: Ollama, vLLM, LiteLLM, Azure OpenAI). Without a schema the answer is the <code>text</code> output; with one, the model must answer with a matching JSON object and its top-level fields become outputs. Token usage and cost are recorded per task. Rate limits honour <code>Retry-After</code>, and permanent errors (a bad key, an unknown model) skip the retries. Details in <a href="{{link:ai#llm}}">AI features</a>.</p>
 
+    <h2 id="mcp">mcp</h2>
+<pre><code>- name: file_issue
+  type: mcp
+  mcp:
+    url: https://mcp.example.com/mcp               # or command: a server to start, speaking over stdin and stdout
+    headers: {Authorization: "Bearer $TRACKER_TOKEN"}
+    tool: create_issue
+    arguments:
+      title: "${{ inputs.title }}"
+      priority: "${{ steps.classify.outputs.priority }}"</code></pre>
+    <p>One call to a tool of a <a href="https://modelcontextprotocol.io">Model Context Protocol</a> server. The tool's text is the task's output and the <code>text</code> output; the fields of a structured result become outputs too. Values from expressions are strings, so the worker gives them the types the tool declares.</p>
+    <ul>
+      <li><strong>Secrets</strong> stay on the workers. <code>$NAME</code> in the URL or a header is filled in by the worker, from the variables it passes to tasks (<code>CONDUCTOR_WORKER_PASS_ENV</code>), and masked in outputs and errors. <code>${{ }}</code> expressions are not allowed there, so a run's inputs can't send a secret somewhere else.</li>
+      <li><strong>Every call is a session of its own</strong>, so any worker can make it. A server started with <code>command</code> gets the step's environment, keeps nothing between calls, and only runs on workers that run shell tasks.</li>
+      <li><strong>Failures:</strong> a tool that reports an error fails the attempt and is retried like any task. A call the server refuses outright, as most do for a tool that doesn't exist or arguments that don't fit, fails at once. The task's ID goes along as <code>conductor.dev/idempotency-key</code> in <code>_meta</code>, for servers that want to notice a repeated call.</li>
+      <li>A tool that asks for input fails the task: nobody is there to answer. Use an <a href="#approval">approval</a> step before it.</li>
+    </ul>
+    <p>Standalone: <code>conductorctl task submit -mcp URL -tool NAME -arguments '{"id": 7}'</code>.</p>
+
     <h2 id="approval">approval</h2>
 <pre><code>- name: sign_off
   type: approval
@@ -124,6 +146,13 @@ curl -X POST -H "Authorization: Bearer $KEY" -d '{"amount": "42.00"}' \
           properties: {service: {type: string}}
           required: [service]
         run: tail -n 50 "/var/log/$ARG_SERVICE.log"
-        timeout: 1m               # default 2m</code></pre>
-    <p>The model calls tools in a loop until it answers; the answer is the <code>answer</code> output. Every model call is an <code>llm</code> task and every tool call is a shell task, each created exactly once with its own idempotency key, so if a worker dies mid-run the agent resumes from the last finished call and only the call in flight runs again.</p>
+        timeout: 1m               # default 2m
+    mcp:                          # servers whose tools it may use too
+      - name: github
+        url: https://api.githubcopilot.com/mcp/
+        headers: {Authorization: "Bearer $GITHUB_TOKEN"}
+        tools: [list_commits, create_issue]   # default: all of them
+        timeout: 1m               # per call, default 2m</code></pre>
+    <p>The model calls tools in a loop until it answers; the answer is the <code>answer</code> output. Every model call is an <code>llm</code> task and every tool call is a shell or <a href="#mcp">mcp</a> task, each created exactly once with its own idempotency key, so if a worker dies mid-run the agent resumes from the last finished call and only the call in flight runs again.</p>
     <p>A tool's arguments arrive as environment variables, never in the command line: each top-level argument as <code>$ARG_&lt;NAME&gt;</code>, all of them as JSON in <code>$TOOL_ARGS</code>, with <code>$TOOL_NAME</code> and <code>$TOOL_CALL_ID</code>. The step's <code>env</code>, inputs and run variables are available too. The tool's output is what the model sees. The dashboard shows the whole conversation and every call.</p>
+    <p>MCP servers are asked for their tools once, before the first model call, and the list is stored with the run, so a retry or a failover never sees different tools. Each becomes a tool named <code>&lt;server&gt;__&lt;tool&gt;</code>. Name the ones the agent needs under <code>tools</code>: the model is sent all of them on every turn, and it can only call what is listed. A tool's own error goes back to the model.</p>

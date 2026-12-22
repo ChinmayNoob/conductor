@@ -42,6 +42,9 @@ type StepState struct {
 	Error string
 	// Cancelling is set once the step's running task was asked to stop.
 	Cancelling bool
+	// Unsettled is set while a step that failed or was cancelled still has
+	// work to stop or to undo: some items of a for_each (see PlanItems).
+	Unsettled bool
 }
 
 // RunState is the current state of a workflow run.
@@ -88,7 +91,8 @@ func (p *Plan) Empty() bool {
 //     run waits until they have (one may finish first), pending ones
 //     are skipped, and completed steps are compensated in reverse dependency
 //     order. A step is compensated only after every step that depends on it
-//     has been compensated (or never ran).
+//     has been compensated (or never ran), or, if it failed halfway through a
+//     list, has undone the part it did.
 //   - The run ends COMPLETED, FAILED, or CANCELLED (if a user asked).
 func Reconcile(d *Definition, r RunState) Plan {
 	p := Plan{SetStep: make(map[string]string)}
@@ -207,7 +211,7 @@ func Reconcile(d *Definition, r RunState) Plan {
 
 		busy := false
 		for _, s := range steps {
-			if s.Status == StepCompleted || s.Status == StepCompensating || s.Status == StepRunning {
+			if s.Status == StepCompleted || s.Status == StepCompensating || s.Status == StepRunning || s.Unsettled {
 				busy = true
 			}
 		}
@@ -240,6 +244,9 @@ func depsCompleted(s Step, steps map[string]StepState) bool {
 // effects that must be undone first.
 func dependentsSettled(d *Definition, name string, steps map[string]StepState) bool {
 	for _, dep := range d.Dependents(name) {
+		if steps[dep].Unsettled {
+			return false
+		}
 		switch steps[dep].Status {
 		case StepCompleted, StepCompensating, StepRunning:
 			return false

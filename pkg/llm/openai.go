@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,6 +20,8 @@ type openAI struct {
 	key   string
 	model string
 	http  *http.Client
+
+	noStream atomic.Bool // the server refused to stream once
 }
 
 func newOpenAI(c Config) *openAI {
@@ -52,6 +56,8 @@ type oaRequest struct {
 	ResponseFormat      any         `json:"response_format,omitempty"`
 	MaxCompletionTokens int         `json:"max_completion_tokens,omitempty"`
 	Temperature         *float64    `json:"temperature,omitempty"`
+	Stream              bool        `json:"stream,omitempty"`
+	StreamOptions       any         `json:"stream_options,omitempty"`
 }
 
 type oaResponse struct {
@@ -108,6 +114,23 @@ func (p *openAI) Complete(ctx context.Context, req Request) (*Response, error) {
 		}
 	}
 
+	if req.OnText != nil && !p.noStream.Load() {
+		body.Stream, body.StreamOptions = true, map[string]any{"include_usage": true}
+		resp, err := p.send(ctx, body, req.OnText)
+		var refused *statusCodeError
+		if !errors.As(err, &refused) || refused.code != http.StatusBadRequest || !strings.Contains(err.Error(), "stream") {
+			return resp, err
+		}
+		// A server that can't stream, or not with these options: ask for
+		// the answer in one piece, from now on.
+		p.noStream.Store(true)
+		body.Stream, body.StreamOptions = false, nil
+	}
+	return p.send(ctx, body, nil)
+}
+
+// send makes one request. onText gets the text of a streamed answer.
+func (p *openAI) send(ctx context.Context, body oaRequest, onText func(string)) (*Response, error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrPermanent, err)
@@ -127,6 +150,9 @@ func (p *openAI) Complete(ctx context.Context, req Request) (*Response, error) {
 		return nil, fmt.Errorf("%w: %w", ErrTransient, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		return readStream(resp.Body, body, onText)
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return nil, fmt.Errorf("%w: reading the response: %w", ErrTransient, err)

@@ -1,0 +1,21 @@
+name: release_service
+description: Release a service to production. Tests it, asks a person to approve, then rolls it out; a failed release is rolled back.
+tool: true # Claude, Cursor and other AI tools see this workflow as a tool, over MCP
+inputs:
+  service: {required: true, description: "The service to release, e.g. checkout"}
+  version: {required: true, description: "The version to release, e.g. 1.4.2"}
+steps:
+  - name: test
+    run: sleep 2 && echo "tested $INPUT_SERVICE $INPUT_VERSION" && echo "passed=212" >> "$CONDUCTOR_OUTPUT"
+
+  - name: approve
+    depends_on: [test]
+    type: approval
+    approval:
+      message: "Release ${{ inputs.service }} ${{ inputs.version }}? ${{ steps.test.outputs.passed }} tests passed."
+      timeout: 1h
+
+  - name: roll_out
+    depends_on: [approve]
+    run: sleep 2 && echo "url=https://$INPUT_SERVICE.example.com" >> "$CONDUCTOR_OUTPUT"
+    compensate: echo "rolling $INPUT_SERVICE back"

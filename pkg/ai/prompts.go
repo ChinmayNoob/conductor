@@ -59,6 +59,11 @@ Format:
       env:
         VALUE: "${{ steps.first_step.outputs.key }}"   # expressions: ${{ inputs.NAME }} and ${{ steps.STEP.outputs.KEY }}
       run: echo "$VALUE"
+    - name: per_item                   # runs once per item of a JSON list
+      depends_on: [first_step]
+      for_each: ${{ steps.first_step.outputs.list }}   # or a YAML list
+      max_parallel: 10                 # optional; the item is $ITEM, its fields $ITEM_<FIELD>, or ${{ item }} and ${{ item.field }}
+      run: echo "$ITEM"                # each output becomes a JSON list, in the items' order
 
 Other step types (set type or use the key):
   - http: {method: POST, url: "https://...", headers: {...}, body: "..."}

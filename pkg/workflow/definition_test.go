@@ -317,3 +317,62 @@ steps:
 		t.Fatalf("summary = %q", spec.Command)
 	}
 }
+
+func TestToolsNeedADescription(t *testing.T) {
+	const steps = "\nsteps: [{name: a, run: 'true'}]"
+	if _, err := Parse([]byte("name: x\ntool: true" + steps)); err == nil || !strings.Contains(err.Error(), "description") {
+		t.Errorf("without a description: %v", err)
+	}
+	if d, err := Parse([]byte("name: x\ntool: true\ndescription: Does x" + steps)); err != nil || !d.Tool {
+		t.Errorf("with one: %v, %v", d, err)
+	}
+}
+
+// The type needn't be written when the settings say it.
+func TestTypeFromSettings(t *testing.T) {
+	d, err := Parse([]byte(`
+name: w
+steps:
+  - {name: a, run: "true", compensate: {http: {url: "http://x"}}}
+  - {name: b, llm: {prompt: hi}}
+  - {name: c, approval: {message: "ok?"}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{TypeShell, TypeLLM, TypeApproval} {
+		spec, err := d.StepTask(d.Steps[i].Name, Context{})
+		if err != nil || spec.Type != want {
+			t.Errorf("step %s is %+v (%v), want %s", d.Steps[i].Name, spec, err, want)
+		}
+	}
+	undo, err := d.CompensationTask("a", Context{})
+	if err != nil || undo.Type != TypeHTTP {
+		t.Errorf("undoing a is %+v (%v), want http", undo, err)
+	}
+	if _, err := Parse([]byte("name: w\nsteps:\n  - {name: a, run: \"true\", llm: {prompt: hi}}\n")); err == nil {
+		t.Error("two kinds of settings without a type are accepted")
+	}
+}
+
+// JSON is accepted as any encoder writes it, not only what is also YAML.
+func TestParseAnyJSON(t *testing.T) {
+	want := "a🚂b \u0085c \\ud83d é \ufeff\u007f / \n"
+	for name, message := range map[string]string{
+		"escaped": `"a\ud83d\ude82b \u0085c \\ud83d \u00e9 \ufeff\u007f \/ \n"`,
+		"raw":     "\"a🚂b \u0085c \\\\ud83d é \ufeff\u007f / \\n\"",
+	} {
+		d, err := Parse([]byte(`{"name": "x", "steps": [{"name": "ask", "approval": {"message": ` + message + `}}]}`))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got := d.Steps[0].Approval.Message; got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+	// It is still read as strictly as YAML.
+	if _, err := Parse([]byte(`{"name": "x", "stepz": []}`)); err == nil {
+		t.Error("an unknown field in JSON was accepted")
+	}
+}

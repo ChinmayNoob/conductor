@@ -54,6 +54,7 @@ type World struct {
 	trace trace
 	runs  []*execution // what the tasks did
 	calls []*codeCall  // what the functions of code did
+	late  int          // what they said about turns they had lost
 	asked map[question]int
 }
 

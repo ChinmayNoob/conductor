@@ -317,6 +317,7 @@ func (t *codeTurn) say(path string, body map[string]any) ([]byte, error) {
 	case err != nil:
 		return nil, err
 	case code == http.StatusConflict:
+		t.c.p.w.change(func() { t.c.p.w.late++ })
 		return nil, errLost
 	case code >= 300:
 		t.c.p.w.say(t.c.p.node.name, "REFUSED %s: %d %s", path, code, b)
@@ -821,4 +822,20 @@ func makeCodeWishes(seed uint64, until time.Duration) []*wish {
 	}
 	slices.SortStableFunc(out, func(a, b *wish) int { return cmp.Compare(a.at, b.at) })
 	return out
+}
+
+// busyWithCode waits for a process to call a function of a step, and returns
+// the machine it is on, or "" if none does for so long.
+func (w *World) busyWithCode(patience time.Duration) string {
+	for end := w.since() + patience; w.since() < end; <-w.alarm(20 * time.Millisecond).C {
+		w.mu.Lock()
+		calls := slices.Clone(w.calls)
+		w.mu.Unlock()
+		for _, n := range w.order {
+			if p := n.proc; p != nil && !p.isDead() && slices.ContainsFunc(calls, func(x *codeCall) bool { return x.where == p.name && x.outcome == "" }) {
+				return n.name
+			}
+		}
+	}
+	return ""
 }

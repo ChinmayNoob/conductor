@@ -72,6 +72,15 @@ for tasks that nobody asked for. Two are never caught, and shouldn't be: a
 slot that isn't given back when a worker refuses a task, and a new leader
 that starts without reading what is running. Heartbeats repair both.
 
+Workflows as code (ADR 0007) got the same treatment. A fork that takes over
+work that was undone and a wait that never ends were caught at once. But with
+the fence around the journal taken out, forty seeds passed. The storms never
+froze a process just while it did a step, and for so long that another one was
+given the run. Not one late write had been sent. A fault that does exactly
+this is now part of every other storm, and the missing fence is caught in one
+seed of six. The report counts the late writes that were refused, so that it
+shows if that ever goes back to none.
+
 ## What it found
 
 - The dispatcher worked out how long to sleep from its own clock, while

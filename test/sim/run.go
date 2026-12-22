@@ -22,6 +22,7 @@ type Report struct {
 	Runs       int
 	Attempts   int
 	Calls      int // of functions that are steps of code
+	Late       int // what a process still said about a turn it had lost
 	Leaders    int
 	Conns      int      // real connections to Postgres
 	Story      []string `json:",omitempty"`
@@ -116,6 +117,7 @@ func (w *World) run() *Report {
 	w.trace.mu.Unlock()
 	r.Digest = w.trace.digest()
 	r.Attempts, r.Calls = len(w.runs), len(w.calls)
+	r.Late = w.late
 	r.Tasks = w.count(`SELECT count(*) FROM tasks`)
 	r.Runs = w.count(`SELECT count(*) FROM workflows`)
 	r.Leaders = w.count(`SELECT epoch FROM coordinator_leader`)

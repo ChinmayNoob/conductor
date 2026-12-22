@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/resolver/dns"
 	"google.golang.org/grpc/status"
 )
 
@@ -57,6 +58,17 @@ var _ grpcapi.CoordinatorServiceClient = (*Client)(nil)
 // moves on quickly. (Connecting to a dead host's IP gets no answer at all;
 // without a bound it waits for gRPC's 20 second connect timeout.)
 const attemptTimeout = 3 * time.Second
+
+// maxBackoff caps the wait between tries. A variable for tests.
+var maxBackoff = time.Second
+
+// maxRedirects is how many redirects a call follows in a row before it waits.
+const maxRedirects = 5
+
+// The seed is usually one DNS name for all coordinators. By default gRPC looks
+// a name up again only after 30 seconds, and until then keeps dialing the
+// addresses it knows, which may all be dead after a second failover.
+func init() { dns.SetMinResolutionInterval(2 * time.Second) }
 
 // New returns a client for the coordinators at seeds (host:port, comma
 // separated in config). Connections are made lazily.
@@ -134,7 +146,7 @@ func (c *Client) forget(addr string) {
 // call runs fn against the leader, following redirects and retrying while
 // there is no reachable leader, until ctx ends.
 func call[T any](ctx context.Context, c *Client, fn func(context.Context, grpcapi.CoordinatorServiceClient) (T, error)) (T, error) {
-	backoff := 50 * time.Millisecond
+	backoff, redirects := 50*time.Millisecond, 0
 	for n := 0; ; n++ {
 		addr := c.target(n)
 		conn, err := c.conn(addr)
@@ -152,9 +164,10 @@ func call[T any](ctx context.Context, c *Client, fn func(context.Context, grpcap
 
 		leader, notLeader := leaderFrom(err)
 		switch {
-		case notLeader && leader != "" && leader != addr && n < 20:
+		case notLeader && leader != "" && leader != addr && redirects < maxRedirects:
 			// Redirect straight to the leader.
 			c.setLeader(leader)
+			redirects++
 			continue
 		case notLeader, status.Code(err) == codes.Unavailable,
 			// A timeout or cancellation of this attempt, not of the caller.
@@ -174,7 +187,7 @@ func call[T any](ctx context.Context, c *Client, fn func(context.Context, grpcap
 			return resp, err
 		case <-time.After(backoff):
 		}
-		backoff = min(backoff*2, time.Second)
+		backoff, redirects = min(backoff*2, maxBackoff), 0
 	}
 }
 

@@ -108,7 +108,8 @@ func TestVanishedLeaderIsReplaced(t *testing.T) {
 	docker(t, "network", "disconnect", network, victim)
 	vanished := time.Now()
 	t.Cleanup(func() {
-		docker(t, "network", "connect", network, victim)
+		// Compose's DNS name for the service is lost with the network.
+		docker(t, "network", "connect", "--alias", "coordinator", network, victim)
 		docker(t, "restart", "-t", "1", victim) // detects its new IP
 		time.Sleep(3 * time.Second)
 	})

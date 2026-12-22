@@ -122,6 +122,27 @@ func TestFailsOverWhenLeaderDies(t *testing.T) {
 	t.Logf("failed over in %v", time.Since(start).Round(time.Millisecond))
 }
 
+// A call that has been trying for a long time still follows a redirect.
+func TestFollowsRedirectAfterALongOutage(t *testing.T) {
+	defer func(d time.Duration) { maxBackoff = d }(maxBackoff)
+	maxBackoff = 5 * time.Millisecond
+	leader := &fake{}
+	leaderAddr, _ := serve(t, leader)
+	standby := &fake{leader: "127.0.0.1:1"} // the last leader is dead
+	standbyAddr, _ := serve(t, standby)
+
+	c := newClient(t, standbyAddr)
+	go func() {
+		for standby.calls.Load() < 30 {
+			time.Sleep(time.Millisecond)
+		}
+		standby.setLeader(leaderAddr)
+	}()
+	if err := submit(t, c, 10*time.Second); err != nil {
+		t.Fatalf("never reached the new leader: %v", err)
+	}
+}
+
 func TestGivesUpWhenContextEnds(t *testing.T) {
 	// A standby that points at a leader nobody can reach.
 	addr, _ := serve(t, &fake{leader: "127.0.0.1:1"})

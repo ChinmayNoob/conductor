@@ -127,7 +127,7 @@ func successor(t *testing.T, old *Server) *Server {
 
 func TestRestartedWorkersTasksAreRetried(t *testing.T) {
 	s := newLeader(t)
-	w := join(s, 1, 1)
+	join(s, 1, 1)
 	id := shellTask(t, s, func(n *db.NewTask) { n.TimeoutSeconds = 3600 })
 	s.workers[2].Draining = true
 	dispatch(s)
@@ -135,7 +135,7 @@ func TestRestartedWorkersTasksAreRetried(t *testing.T) {
 
 	// Same name and address, but the process is new and has nothing. Its
 	// first heartbeat may have been written before the task arrived.
-	w = join(s, 1, 1)
+	w := join(s, 1, 1)
 	w.heartbeat(t, s)
 	wantTask(t, s, id, db.StatusStarted, 1)
 	settle(s)

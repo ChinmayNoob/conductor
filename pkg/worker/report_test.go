@@ -22,9 +22,15 @@ import (
 // reportSink is a coordinator that is down for its first reports.
 type reportSink struct {
 	grpcapi.UnimplementedCoordinatorServiceServer
-	down    atomic.Bool
-	tries   atomic.Int32
-	reports chan *grpcapi.UpdateTaskStatusRequest
+	down       atomic.Bool
+	tries      atomic.Int32
+	reports    chan *grpcapi.UpdateTaskStatusRequest
+	heartbeats chan *grpcapi.HeartbeatRequest
+}
+
+func (c *reportSink) SendHeartbeat(_ context.Context, r *grpcapi.HeartbeatRequest) (*grpcapi.HeartbeatResponse, error) {
+	c.heartbeats <- r
+	return &grpcapi.HeartbeatResponse{Acknowledged: true}, nil
 }
 
 func (c *reportSink) UpdateTaskStatus(_ context.Context, r *grpcapi.UpdateTaskStatusRequest) (*grpcapi.UpdateTaskStatusResponse, error) {
@@ -41,6 +47,7 @@ func (c *reportSink) UpdateTaskStatus(_ context.Context, r *grpcapi.UpdateTaskSt
 func runHTTPTask(t *testing.T, sink *reportSink, maxOutput int, body string) *Server {
 	t.Helper()
 	sink.reports = make(chan *grpcapi.UpdateTaskStatusRequest, 1)
+	sink.heartbeats = make(chan *grpcapi.HeartbeatRequest, 1)
 	srv := grpc.NewServer()
 	grpcapi.RegisterCoordinatorServiceServer(srv, sink)
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -64,6 +71,30 @@ func runHTTPTask(t *testing.T, sink *reportSink, maxOutput int, body string) *Se
 		t.Fatal(resp, err)
 	}
 	return s
+}
+
+func TestHeartbeatsListTasksUntilReported(t *testing.T) {
+	sink := &reportSink{}
+	sink.down.Store(true)
+	s := runHTTPTask(t, sink, 0, "ok")
+	for deadline := time.Now().Add(5 * time.Second); sink.tries.Load() < 2; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the worker did not try again")
+		}
+	}
+	s.sendHeartbeat(context.Background())
+	hb := <-sink.heartbeats
+	if !hb.ListsTasks || hb.Running != 0 || len(hb.Tasks) != 1 || hb.Tasks[0].TaskId != "t" || hb.Tasks[0].Attempt != 1 {
+		t.Fatalf("heartbeat %v, want no running task but the unreported one listed", hb)
+	}
+
+	sink.down.Store(false)
+	<-sink.reports
+	s.wg.Wait()
+	s.sendHeartbeat(context.Background())
+	if hb := <-sink.heartbeats; len(hb.Tasks) != 0 {
+		t.Fatalf("heartbeat still lists %v", hb.Tasks)
+	}
 }
 
 func TestAnyOutputIsReported(t *testing.T) {

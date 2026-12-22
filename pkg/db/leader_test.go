@@ -23,8 +23,7 @@ func TestAttemptFencing(t *testing.T) {
 
 	// The dispatch is lost (e.g. the worker was partitioned away) and the
 	// task is requeued and dispatched again.
-	exec(t, db, `UPDATE tasks SET picked_at = NOW() - INTERVAL '10 minutes' WHERE id = $1`, task.ID)
-	must[int64](t)(db.ResetStaleTasks(ctx, 5*time.Minute))
+	must[TaskResult](t)(db.RequeueTask(ctx, task.ID, 1))
 	second := pick(t, db)
 	if second.Attempt != 2 {
 		t.Fatalf("second dispatch has attempt %d, want 2", second.Attempt)

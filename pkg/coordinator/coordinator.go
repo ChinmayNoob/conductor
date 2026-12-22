@@ -20,6 +20,7 @@ import (
 	"github.com/ChinmayNoob/conductor/pkg/grpcapi"
 	"github.com/ChinmayNoob/conductor/pkg/metrics"
 	"github.com/ChinmayNoob/conductor/pkg/task"
+	"github.com/ChinmayNoob/conductor/pkg/text"
 	"github.com/ChinmayNoob/conductor/pkg/tracing"
 	"github.com/ChinmayNoob/conductor/pkg/workflow"
 	"github.com/google/uuid"
@@ -42,9 +43,18 @@ const (
 	// is considered lost.
 	lostTaskGrace = 30 * time.Second
 
-	// A task picked for dispatch but never started within this long is
-	// requeued (e.g. the coordinator crashed mid-dispatch).
-	staleTaskThreshold = 5 * time.Minute
+	// A task picked for dispatch that no worker turns out to have after this
+	// long is requeued (e.g. the coordinator crashed mid-dispatch).
+	unstartedTimeout = 30 * time.Second
+	// The same while some worker doesn't list its tasks in heartbeats (it
+	// runs an older version), so nobody can tell whether it has the task.
+	unstartedTimeoutUnlisted = 5 * time.Minute
+	// How long a new leader waits for every worker to say what it runs before
+	// it requeues anything: two heartbeats and some.
+	takeoverGrace = 25 * time.Second
+	// A heartbeat may have been written this long before it arrives. It says
+	// nothing about tasks accepted since.
+	heartbeatDelay = 6 * time.Second
 
 	// Notifications wake the dispatcher; this is only a safety net.
 	maxDispatchSleep = 5 * time.Second
@@ -60,8 +70,13 @@ type Worker struct {
 	// its next heartbeat. It gets no new tasks meanwhile, but one failed call
 	// doesn't make the tasks it is running lost.
 	Unreachable bool
-	Slots       int
-	Labels      map[string]string
+	// Full is set when the worker turned a task down, so it runs more than the
+	// leader knew. It gets no new tasks until its next heartbeat or result.
+	Full bool
+	// ListsTasks is set once a heartbeat has listed the worker's tasks.
+	ListsTasks bool
+	Slots      int
+	Labels     map[string]string
 	// Exclusive holds the labels (some of Labels) a task must require to
 	// run here: a dedicated worker.
 	Exclusive map[string]string
@@ -71,7 +86,7 @@ type Worker struct {
 }
 
 func (w *Worker) available() bool {
-	return w.IsHealthy && !w.Unreachable && !w.Draining && w.client != nil && w.inFlight < w.Slots
+	return w.IsHealthy && !w.Unreachable && !w.Full && !w.Draining && w.client != nil && w.inFlight < w.Slots
 }
 
 // accepts reports whether the worker may run a task with these
@@ -97,6 +112,11 @@ type dispatchedTask struct {
 	workerID uint32
 	attempt  int
 	deadline time.Time
+	// acceptedAt is when the worker took the task; zero while it is being sent.
+	acceptedAt time.Time
+	// started is set once the database says the task has started, reported
+	// once its result has arrived.
+	started, reported bool
 	// For metrics.
 	namespace, queue string
 	dispatchedAt     time.Time
@@ -124,12 +144,15 @@ type Server struct {
 
 	mu           sync.RWMutex
 	epoch        int64         // 0 when not leading
+	ready        bool          // leading, and the state in memory is complete
+	electedAt    time.Time     // when this coordinator last became leader
 	fencedOut    chan struct{} // closed when a fenced write finds a newer leader
 	leaderAddr   string        // the current leader, for redirects
 	workers      map[uint32]*Worker
 	inFlight     map[uuid.UUID]dispatchedTask
 	lastWorkerID uint32
 
+	sends     sync.WaitGroup // dispatches in progress
 	wake      chan struct{}
 	wakeSched chan struct{}
 }
@@ -165,19 +188,69 @@ func (s *Server) recoveryLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.recoverLostTasks(ctx)
-			var n int64
-			err := s.fenced(ctx, func(tx *db.DB) error {
-				var err error
-				n, err = tx.ResetStaleTasks(ctx, staleTaskThreshold)
-				return err
-			})
-			if err != nil && ctx.Err() == nil {
-				s.log.Error("Failed to reset stale tasks", "error", err)
-			} else if n > 0 {
-				s.log.Warn("Requeued stale tasks", "count", n)
-				s.wakeDispatcher()
-			}
+			s.requeueUnstarted(ctx)
 		}
+	}
+}
+
+// requeueUnstarted puts back tasks that were picked but that no worker has.
+// They are left by a leader that died between picking a task and recording
+// that a worker accepted it. If a worker did accept one, it says so in its
+// heartbeat (see syncTasks), so a new leader first gives them time to.
+func (s *Server) requeueUnstarted(ctx context.Context) {
+	timeout := unstartedTimeout
+	s.mu.RLock()
+	settling := time.Since(s.electedAt) < takeoverGrace
+	for _, w := range s.workers {
+		if w.IsHealthy && !w.ListsTasks {
+			timeout = unstartedTimeoutUnlisted
+		}
+	}
+	s.mu.RUnlock()
+	if settling {
+		return
+	}
+	tasks, err := s.db.ListUnstartedTasks(ctx, timeout)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("Failed to list unstarted tasks", "error", err)
+		}
+		return
+	}
+	requeued := 0
+	for _, t := range tasks {
+		if _, ok := s.tracked(t.ID, t.Attempt); ok {
+			continue // a worker has it; only writing that down failed
+		}
+		s.requeueTask(ctx, t.ID, t.Attempt)
+		requeued++
+	}
+	if requeued > 0 {
+		s.log.Warn("Requeued tasks no worker has", "count", requeued)
+		s.wakeDispatcher()
+	}
+}
+
+type lostTask struct {
+	attempt int
+	reason  string
+}
+
+// loseTasks fails attempts that will never report. One that can't be recorded
+// stays tracked, so the next round tries again.
+func (s *Server) loseTasks(ctx context.Context, lost map[uuid.UUID]lostTask) {
+	for taskID, l := range lost {
+		s.log.Warn("Task lost", "task_id", taskID, "attempt", l.attempt, "reason", l.reason)
+		d, _ := s.tracked(taskID, l.attempt)
+		if _, err := s.failTask(ctx, taskID, l.attempt, d, "", "task lost: "+l.reason, retryAdvice{}); err != nil {
+			s.log.Error("Failed to recover lost task", "task_id", taskID, "error", err)
+			continue
+		}
+		s.releaseTask(taskID, l.attempt)
+		metrics.TasksLost.Inc()
+	}
+	if len(lost) > 0 {
+		s.wakeDispatcher()
 	}
 }
 
@@ -186,10 +259,6 @@ func (s *Server) recoveryLoop(ctx context.Context) {
 // timeout without a result. Failing them sends them through the normal retry
 // (or workflow compensation) path instead of leaving them stuck forever.
 func (s *Server) recoverLostTasks(ctx context.Context) {
-	type lostTask struct {
-		attempt int
-		reason  string
-	}
 	now := time.Now()
 	lost := make(map[uuid.UUID]lostTask)
 	var died []uint32
@@ -235,17 +304,7 @@ func (s *Server) recoverLostTasks(ctx context.Context) {
 		}
 	}
 
-	for taskID, l := range lost {
-		s.log.Warn("Task lost", "task_id", taskID, "attempt", l.attempt, "reason", l.reason)
-		d := s.releaseTask(taskID, l.attempt)
-		metrics.TasksLost.Inc()
-		if _, err := s.failTask(ctx, taskID, l.attempt, d, "", "task lost: "+l.reason, retryAdvice{}); err != nil {
-			s.log.Error("Failed to recover lost task", "task_id", taskID, "error", err)
-		}
-	}
-	if len(lost) > 0 {
-		s.wakeDispatcher()
-	}
+	s.loseTasks(ctx, lost)
 }
 
 // dispatchLoop hands out tasks whenever something may have become runnable:
@@ -331,12 +390,18 @@ func (s *Server) dispatchTasks(ctx context.Context) {
 			if worker == nil {
 				// No free worker has its labels (another task in the batch
 				// took the last matching slot).
-				s.requeueTask(ctx, t)
+				s.requeueTask(ctx, t.ID, t.Attempt)
 				continue
 			}
 			// Reserve the slot now so the next task sees it taken.
 			s.trackTask(t, worker)
-			go s.sendTask(ctx, worker, t)
+			s.sends.Add(1)
+			go func() {
+				defer s.sends.Done()
+				// Not cut short when the leader steps down: whether the worker
+				// took the task has to be written down (see lead).
+				s.sendTask(context.WithoutCancel(ctx), worker, t)
+			}()
 		}
 		if len(tasks) < want {
 			return
@@ -436,7 +501,7 @@ func (s *Server) sendTask(ctx context.Context, worker *Worker, t *db.Task) {
 		log.Warn("Failed to dispatch task, skipping worker until its next heartbeat", "error", err)
 		metrics.DispatchRejected.Inc()
 		s.releaseTask(t.ID, t.Attempt)
-		s.requeueTask(ctx, t)
+		s.requeueTask(ctx, t.ID, t.Attempt)
 		s.mu.Lock()
 		worker.Unreachable = true
 		s.mu.Unlock()
@@ -447,19 +512,36 @@ func (s *Server) sendTask(ctx context.Context, worker *Worker, t *db.Task) {
 		log.Info("Worker rejected task", "reason", resp.Message)
 		metrics.DispatchRejected.Inc()
 		s.releaseTask(t.ID, t.Attempt)
-		s.requeueTask(ctx, t)
+		s.requeueTask(ctx, t.ID, t.Attempt)
+		s.mu.Lock()
+		worker.Full = true
+		s.mu.Unlock()
 		s.wakeDispatcher()
 		return
 	}
 
 	// The worker has the task: record it as started. A result may already
 	// have arrived for a fast task, in which case this changes nothing.
+	s.updateTracked(t.ID, t.Attempt, func(d *dispatchedTask) { d.acceptedAt = time.Now() })
+	var started bool
 	err = s.fencedStmt(ctx, func(q *db.DB) error {
-		_, err := q.MarkTaskStarted(context.WithoutCancel(ctx), t.ID, t.Attempt, int64(worker.ID))
+		var err error
+		started, err = q.MarkTaskStarted(ctx, t.ID, t.Attempt, int64(worker.ID))
 		return err
 	})
-	if err != nil && !errors.Is(err, errNotLeader) && !errors.Is(err, db.ErrFenced) {
+	switch {
+	case errors.Is(err, errNotLeader) || errors.Is(err, db.ErrFenced):
+	case err != nil:
+		// The worker's heartbeats list the task until this is recorded.
 		log.Warn("Failed to mark task started", "error", err)
+	case started:
+		s.updateTracked(t.ID, t.Attempt, func(d *dispatchedTask) { d.started = true })
+	default:
+		// Usually its result is already in. If not, the task was cancelled
+		// while it was on its way to the worker.
+		if d, ok := s.tracked(t.ID, t.Attempt); ok && !d.reported {
+			s.killOnWorker(ctx, t.ID)
+		}
 	}
 	metrics.TasksDispatched.WithLabelValues(t.Namespace, t.Queue).Inc()
 	log.Info("Task dispatched")
@@ -467,11 +549,18 @@ func (s *Server) sendTask(ctx context.Context, worker *Worker, t *db.Task) {
 
 // requeueTask puts back a task whose dispatch failed. It does nothing if the
 // task has moved on to a later attempt.
-func (s *Server) requeueTask(ctx context.Context, t *db.Task) {
+func (s *Server) requeueTask(ctx context.Context, taskID uuid.UUID, attempt int) {
 	ctx = context.WithoutCancel(ctx)
-	err := s.fenced(ctx, func(tx *db.DB) error { return tx.RequeueTask(ctx, t.ID, t.Attempt) })
+	var cancelled db.TaskResult
+	err := s.fenced(ctx, func(tx *db.DB) error {
+		var err error
+		cancelled, err = tx.RequeueTask(ctx, taskID, attempt)
+		return err
+	})
 	if err != nil {
-		s.log.Error("Failed to requeue task", "task_id", t.ID, "error", err)
+		s.log.Error("Failed to requeue task", "task_id", taskID, "error", err)
+	} else if cancelled.Updated {
+		s.afterTask(ctx, cancelled)
 	}
 }
 
@@ -520,9 +609,36 @@ func (s *Server) releaseTaskLocked(taskID uuid.UUID) dispatchedTask {
 		return dispatchedTask{}
 	}
 	delete(s.inFlight, taskID)
-	if w, ok := s.workers[t.workerID]; ok && w.inFlight > 0 {
-		w.inFlight--
+	if w, ok := s.workers[t.workerID]; ok {
+		w.Full = false
+		w.inFlight = max(w.inFlight-1, 0)
 	}
+	return t
+}
+
+// tracked returns what is known about an attempt that was dispatched and
+// hasn't finished.
+func (s *Server) tracked(taskID uuid.UUID, attempt int) (dispatchedTask, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	t, ok := s.inFlight[taskID]
+	if !ok || t.attempt != attempt {
+		return dispatchedTask{}, false
+	}
+	return t, true
+}
+
+// updateTracked changes what is known about an attempt, if it is tracked, and
+// returns it.
+func (s *Server) updateTracked(taskID uuid.UUID, attempt int, change func(*dispatchedTask)) dispatchedTask {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.inFlight[taskID]
+	if !ok || t.attempt != attempt {
+		return dispatchedTask{}
+	}
+	change(&t)
+	s.inFlight[taskID] = t
 	return t
 }
 
@@ -606,7 +722,8 @@ func (s *Server) SubmitTask(ctx context.Context, req *grpcapi.ClientTaskRequest)
 }
 
 // CancelTask cancels a task. A queued task is simply never dispatched; a
-// running one is killed on its worker.
+// running one is killed on its worker. A workflow step's task is asked to
+// stop, and counts as cancelled once its worker says it did.
 func (s *Server) CancelTask(ctx context.Context, req *grpcapi.CancelTaskRequest) (*grpcapi.CancelTaskResponse, error) {
 	taskID, err := uuid.Parse(req.TaskId)
 	if err != nil {
@@ -623,7 +740,11 @@ func (s *Server) CancelTask(ctx context.Context, req *grpcapi.CancelTaskRequest)
 	var before *db.Task
 	err = s.fenced(ctx, func(tx *db.DB) error {
 		var err error
-		before, err = tx.CancelTask(ctx, taskID)
+		if t.WorkflowID != nil && t.AgentRunID == nil {
+			before, err = tx.RequestTaskCancel(ctx, taskID)
+		} else {
+			before, err = tx.CancelTask(ctx, taskID)
+		}
 		return err
 	})
 	if err != nil {
@@ -654,13 +775,21 @@ func (s *Server) killOnWorker(ctx context.Context, taskID uuid.UUID) {
 		w = s.workers[t.workerID]
 	}
 	s.mu.RUnlock()
+	if w != nil {
+		s.killAttempt(ctx, w.ID, taskID, t.attempt)
+	}
+}
+
+func (s *Server) killAttempt(ctx context.Context, workerID uint32, taskID uuid.UUID, attempt int) {
+	s.mu.RLock()
+	w := s.workers[workerID]
+	s.mu.RUnlock()
 	if w == nil || w.client == nil {
 		return
 	}
-
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if _, err := w.client.CancelTask(ctx, &grpcapi.CancelTaskRequest{TaskId: taskID.String()}); err != nil {
+	if _, err := w.client.CancelTask(ctx, &grpcapi.CancelTaskRequest{TaskId: taskID.String(), Attempt: int32(attempt)}); err != nil {
 		s.log.Warn("Failed to cancel task on worker", "task_id", taskID, "worker_id", w.ID, "error", err)
 	}
 }
@@ -725,7 +854,8 @@ func (s *Server) SendHeartbeat(ctx context.Context, req *grpcapi.HeartbeatReques
 	becameAvailable := !worker.available()
 	worker.LastSeen = time.Now()
 	worker.IsHealthy = true
-	worker.Unreachable = false
+	worker.Unreachable, worker.Full = false, false
+	worker.ListsTasks = req.ListsTasks
 	worker.Draining = req.Draining
 	worker.Slots = max(int(req.Slots), 1)
 	worker.Labels = req.Labels
@@ -739,17 +869,97 @@ func (s *Server) SendHeartbeat(ctx context.Context, req *grpcapi.HeartbeatReques
 	becameAvailable = becameAvailable && worker.available()
 	record := db.WorkerRecord{
 		ID: int64(worker.ID), Address: worker.Address, Labels: worker.Labels,
-		Slots: worker.Slots, Running: int(req.Running), Status: worker.status(),
+		Slots: worker.Slots, Running: int(req.Running), Status: worker.status(), Exclusive: worker.Exclusive,
 	}
 	s.mu.Unlock()
 
 	if err := s.db.UpsertWorker(ctx, record); err != nil {
 		s.log.Warn("Failed to record worker", "worker_id", req.WorkerId, "error", err)
 	}
+	if req.ListsTasks {
+		s.syncTasks(context.WithoutCancel(ctx), req.WorkerId, req.Tasks)
+	}
 	if becameAvailable {
 		s.wakeDispatcher()
 	}
 	return &grpcapi.HeartbeatResponse{Acknowledged: true}, nil
+}
+
+// syncTasks compares the tasks a worker says it has with the ones dispatched
+// to it, and settles the differences.
+func (s *Server) syncTasks(ctx context.Context, workerID uint32, tasks []*grpcapi.HeldTask) {
+	type held struct {
+		id      uuid.UUID
+		attempt int
+	}
+	has := make(map[held]bool, len(tasks))
+	for _, t := range tasks {
+		if id, err := uuid.Parse(t.TaskId); err == nil {
+			has[held{id, int(t.Attempt)}] = true
+		}
+	}
+
+	lost := make(map[uuid.UUID]lostTask)
+	var unknown []held
+	settled := func(d dispatchedTask) bool {
+		return !d.acceptedAt.IsZero() && time.Since(d.acceptedAt) > heartbeatDelay && !d.reported
+	}
+	s.mu.RLock()
+	for id, d := range s.inFlight {
+		if d.workerID == workerID && settled(d) && !has[held{id, d.attempt}] {
+			lost[id] = lostTask{d.attempt, fmt.Sprintf("worker %d no longer has it; it may have restarted", workerID)}
+		}
+	}
+	for h := range has {
+		if d, ok := s.inFlight[h.id]; !ok || d.attempt != h.attempt || (settled(d) && !d.started) {
+			unknown = append(unknown, h)
+		}
+	}
+	s.mu.RUnlock()
+
+	s.loseTasks(ctx, lost)
+	for _, h := range unknown {
+		var t *db.DispatchedTask
+		err := s.fencedStmt(ctx, func(q *db.DB) error {
+			var err error
+			t, err = q.AdoptTask(ctx, h.id, h.attempt, int64(workerID))
+			return err
+		})
+		switch {
+		case err != nil:
+			s.log.Warn("Failed to take over a running task", "task_id", h.id, "worker_id", workerID, "error", err)
+		case t != nil:
+			s.log.Info("Took over a running task", "task_id", h.id, "worker_id", workerID, "attempt", h.attempt)
+			s.trackRunning(*t)
+		default:
+			// It was cancelled, or was given up on and retried: its result
+			// would be ignored, so free the slot. (If it just finished, this
+			// does nothing.)
+			s.killAttempt(ctx, workerID, h.id, h.attempt)
+		}
+	}
+}
+
+// trackRunning tracks a task that the database says is running.
+func (s *Server) trackRunning(t db.DispatchedTask) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w, ok := s.workers[uint32(*t.WorkerID)]
+	if !ok {
+		return false
+	}
+	s.releaseTaskLocked(t.ID)
+	s.inFlight[t.ID] = dispatchedTask{
+		workerID:   w.ID,
+		attempt:    t.Attempt,
+		deadline:   t.StartedAt.Add(time.Duration(t.TimeoutSeconds)*time.Second + lostTaskGrace),
+		acceptedAt: time.Now(),
+		started:    true,
+		namespace:  t.Namespace,
+		queue:      t.Queue,
+	}
+	w.inFlight++
+	return true
 }
 
 // UpdateTaskStatus handles task status updates from workers. Reports for
@@ -763,6 +973,8 @@ func (s *Server) UpdateTaskStatus(ctx context.Context, req *grpcapi.UpdateTaskSt
 	ctx = context.WithoutCancel(ctx)
 	attempt := int(req.Attempt)
 	log := s.log.With("task_id", taskID, "attempt", attempt)
+	// Workers clean what they report; older ones may still send NULs.
+	req.Output, req.ErrorMessage, req.Outputs = text.Clean(req.Output), text.Clean(req.ErrorMessage), text.CleanMap(req.Outputs)
 
 	if u := req.LlmUsage; u != nil && (u.InputTokens > 0 || u.OutputTokens > 0) {
 		// Fact-driven, so not fenced: the tokens were spent whatever happens
@@ -777,6 +989,9 @@ func (s *Server) UpdateTaskStatus(ctx context.Context, req *grpcapi.UpdateTaskSt
 		metrics.LLMCost.WithLabelValues(u.Model).Add(u.CostUsd)
 	}
 
+	// The attempt stays tracked until its result is stored: if that fails, the
+	// worker reports again.
+	d := s.updateTracked(taskID, attempt, func(d *dispatchedTask) { d.reported = true })
 	shouldRetry := false
 	switch req.Status {
 	case grpcapi.TaskStatus_STARTED:
@@ -784,7 +999,6 @@ func (s *Server) UpdateTaskStatus(ctx context.Context, req *grpcapi.UpdateTaskSt
 		// workers before Phase 3 also report it. Nothing to do.
 
 	case grpcapi.TaskStatus_COMPLETE:
-		d := s.releaseTask(taskID, attempt)
 		var r db.TaskResult
 		err = s.fencedStmt(ctx, func(q *db.DB) error {
 			var err error
@@ -792,24 +1006,24 @@ func (s *Server) UpdateTaskStatus(ctx context.Context, req *grpcapi.UpdateTaskSt
 			return err
 		})
 		if err == nil {
+			s.releaseTask(taskID, attempt)
 			if r.Updated {
 				observeResult(d, "completed")
-			} else {
-				observeResult(d, "stale")
-			}
-			if r.Updated {
 				log.Info("Task completed")
 				s.afterTask(ctx, r)
 			} else {
+				observeResult(d, "stale")
 				log.Info("Ignoring COMPLETE report: not the current attempt")
 			}
 		}
 		s.wakeDispatcher()
 
 	case grpcapi.TaskStatus_FAILED:
-		d := s.releaseTask(taskID, attempt)
 		advice := retryAdvice{after: time.Duration(req.RetryAfterSeconds) * time.Second, permanent: req.Permanent}
 		shouldRetry, err = s.failTask(ctx, taskID, attempt, d, req.Output, req.ErrorMessage, advice)
+		if err == nil {
+			s.releaseTask(taskID, attempt)
+		}
 		s.wakeDispatcher()
 
 	default:
@@ -818,6 +1032,10 @@ func (s *Server) UpdateTaskStatus(ctx context.Context, req *grpcapi.UpdateTaskSt
 
 	if err != nil {
 		log.Error("Failed to update task status", "error", err)
+		s.updateTracked(taskID, attempt, func(d *dispatchedTask) { d.reported = false })
+		if db.IsRefused(err) {
+			return nil, status.Error(codes.InvalidArgument, "the result can't be stored")
+		}
 		return nil, status.Error(codes.Unavailable, "failed to update task status; retry")
 	}
 	return &grpcapi.UpdateTaskStatusResponse{ShouldRetry: shouldRetry}, nil
@@ -854,8 +1072,13 @@ func (s *Server) failTask(ctx context.Context, taskID uuid.UUID, attempt int, d 
 		log.Info("Ignoring failure: not the current attempt")
 		return false, nil
 	}
-	observeResult(d, "failed")
-	log.Error("Task failed permanently", "error", errMsg)
+	if r.Status == db.StatusCancelled {
+		observeResult(d, "cancelled")
+		log.Info("Task stopped after its cancellation")
+	} else {
+		observeResult(d, "failed")
+		log.Error("Task failed permanently", "error", errMsg)
+	}
 	s.afterTask(ctx, r)
 	return false, nil
 }

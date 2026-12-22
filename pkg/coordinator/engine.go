@@ -182,6 +182,7 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 					TaskStatus:         st.TaskStatus,
 					CompensationStatus: st.CompensationStatus,
 					Error:              st.TaskError,
+					Cancelling:         st.CancelRequested,
 				}
 				outputs[st.Name] = st.Outputs
 			}
@@ -195,6 +196,13 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 			}
 			plan := workflow.Reconcile(def, run)
 			if plan.Empty() {
+				// Steps asked to stop: (re)send the kill on every pass until
+				// their worker answers, in case an earlier one got lost.
+				for _, st := range states {
+					if st.CancelRequested && st.Status == workflow.StepRunning && st.TaskID != nil {
+						toKill = append(toKill, *st.TaskID)
+					}
+				}
 				return tx.TouchWorkflow(ctx, wf.ID)
 			}
 
@@ -332,7 +340,7 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 				if step.TaskID == nil {
 					continue
 				}
-				before, err := tx.CancelTask(ctx, *step.TaskID)
+				before, err := tx.RequestTaskCancel(ctx, *step.TaskID)
 				if err != nil {
 					return err
 				}
@@ -341,11 +349,11 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 					// result.
 					continue
 				}
+				if before.PickedAt != nil {
+					continue // a worker has it: wait until it stops, or finishes
+				}
 				if err := tx.UpdateStepStatus(ctx, step.ID, workflow.StepCancelled); err != nil {
 					return err
-				}
-				if before.PickedAt != nil {
-					toKill = append(toKill, *step.TaskID)
 				}
 				log.Info("Workflow step cancelled", "step", name)
 			}

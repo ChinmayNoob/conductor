@@ -471,14 +471,45 @@ func (db *DB) SetPriorityAging(ctx context.Context, interval time.Duration) erro
 
 // RequeueTask puts a task that was picked but never started back in the queue,
 // e.g. when no worker could accept it. It changes nothing unless attempt is
-// still the current one.
-func (db *DB) RequeueTask(ctx context.Context, id uuid.UUID, attempt int) error {
-	_, err := db.q.ExecContext(ctx,
-		`UPDATE tasks SET picked_at = NULL WHERE id = $1 AND status = 'QUEUED' AND attempt = $2`, id, attempt)
+// still the current one. A task whose cancellation was requested meanwhile is
+// cancelled instead; only then is the result's Updated set.
+func (db *DB) RequeueTask(ctx context.Context, id uuid.UUID, attempt int) (TaskResult, error) {
+	r, err := db.finish(ctx,
+		`UPDATE tasks
+		 SET picked_at = CASE WHEN cancel_requested THEN picked_at END,
+		     status = CASE WHEN cancel_requested THEN 'CANCELLED' ELSE status END,
+		     cancelled_at = CASE WHEN cancel_requested THEN NOW() END,
+		     error_message = CASE WHEN cancel_requested THEN 'cancelled' ELSE error_message END
+		 WHERE id = $1 AND status = 'QUEUED' AND picked_at IS NOT NULL AND attempt = $2
+		 RETURNING workflow_id, agent_run_id, status`, id, attempt)
 	if err != nil {
-		return fmt.Errorf("failed to requeue task: %w", err)
+		return r, fmt.Errorf("failed to requeue task: %w", err)
 	}
-	return nil
+	if r.Status != StatusCancelled {
+		return TaskResult{}, nil
+	}
+	return r, nil
+}
+
+// AdoptTask records that a worker runs an attempt which the leader didn't
+// know was started, e.g. because the previous leader died before writing it
+// down. It returns nil if the attempt is no longer the current one or has
+// finished.
+func (db *DB) AdoptTask(ctx context.Context, id uuid.UUID, attempt int, workerID int64) (*DispatchedTask, error) {
+	query, args := db.fence(
+		`UPDATE tasks SET status = 'STARTED', started_at = COALESCE(started_at, picked_at), worker_id = $3
+		 WHERE id = $1 AND `+dispatchedCondition+` AND attempt = $2 `+fenceMarker+`
+		 RETURNING id, namespace, queue, attempt, worker_id, started_at, timeout_seconds`, id, attempt, workerID)
+	d := &DispatchedTask{}
+	err := db.q.QueryRowContext(ctx, query, args...).Scan(
+		&d.ID, &d.Namespace, &d.Queue, &d.Attempt, &d.WorkerID, &d.StartedAt, &d.TimeoutSeconds)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, db.unchanged(ctx)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to adopt task: %w", err)
+	}
+	return d, nil
 }
 
 // The transitions below only apply to the current dispatch of a task: it must
@@ -511,6 +542,7 @@ func (db *DB) RetryTaskAfter(ctx context.Context, id uuid.UUID, attempt int, out
 			   AND `+dispatchedCondition+`
 			   AND attempt = $5
 			   AND retry_count < max_retries
+			   AND NOT cancel_requested
 			 FOR UPDATE
 		 ), retried AS (
 			 UPDATE tasks t
@@ -563,11 +595,12 @@ type TaskResult struct {
 	Updated    bool
 	WorkflowID *uuid.UUID
 	AgentRunID *uuid.UUID // set for an agent's model and tool calls
+	Status     TaskStatus // the task's new status
 }
 
 func (db *DB) finish(ctx context.Context, query string, args ...any) (TaskResult, error) {
 	var r TaskResult
-	err := db.q.QueryRowContext(ctx, query, args...).Scan(&r.WorkflowID, &r.AgentRunID)
+	err := db.q.QueryRowContext(ctx, query, args...).Scan(&r.WorkflowID, &r.AgentRunID, &r.Status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TaskResult{}, nil
 	}
@@ -588,7 +621,7 @@ func (db *DB) MarkTaskCompleted(ctx context.Context, id uuid.UUID, attempt int, 
 		`UPDATE tasks SET status = 'COMPLETED', completed_at = NOW(), output = $2, outputs = $3, error_message = NULL,
 		     `+finishColumns+`
 		 WHERE id = $1 AND `+dispatchedCondition+` AND attempt = $4 `+fenceMarker+`
-		 RETURNING workflow_id, agent_run_id`,
+		 RETURNING workflow_id, agent_run_id, status`,
 		id, output, outputs, attempt, workerID,
 	)
 	r, err := db.finish(ctx, query, args...)
@@ -601,12 +634,18 @@ func (db *DB) MarkTaskCompleted(ctx context.Context, id uuid.UUID, attempt int, 
 	return r, nil
 }
 
+// MarkTaskFailed ends a task whose attempt failed: FAILED, or CANCELLED if
+// that was why it stopped (see RequestTaskCancel).
 func (db *DB) MarkTaskFailed(ctx context.Context, id uuid.UUID, attempt int, workerID int64, output, errorMessage string) (TaskResult, error) {
 	r, err := db.finish(ctx,
-		`UPDATE tasks SET status = 'FAILED', failed_at = NOW(), output = $2, error_message = $3,
+		`UPDATE tasks SET output = $2,
+		     status = (CASE WHEN cancel_requested THEN 'CANCELLED' ELSE 'FAILED' END)::task_status,
+		     failed_at = CASE WHEN NOT cancel_requested THEN NOW() END,
+		     cancelled_at = CASE WHEN cancel_requested THEN NOW() END,
+		     error_message = CASE WHEN cancel_requested THEN 'cancelled' ELSE $3 END,
 		     `+finishColumns+`
 		 WHERE id = $1 AND `+dispatchedCondition+` AND attempt = $4
-		 RETURNING workflow_id, agent_run_id`,
+		 RETURNING workflow_id, agent_run_id, status`,
 		id, output, errorMessage, attempt, workerID,
 	)
 	if err != nil {
@@ -633,6 +672,33 @@ func (db *DB) CancelTask(ctx context.Context, id uuid.UUID) (*Task, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to cancel task: %w", err)
+	}
+	return t, nil
+}
+
+// RequestTaskCancel cancels a task that no worker has, and asks for one that
+// was handed to a worker to be stopped: it stays as it is until the worker
+// reports, because it may have finished already, and then its effects count
+// (and may need compensating). If it didn't finish it ends CANCELLED, without
+// retries. It returns the task as it was before, or nil if the task doesn't
+// exist or already finished.
+func (db *DB) RequestTaskCancel(ctx context.Context, id uuid.UUID) (*Task, error) {
+	t, err := scanTask(db.q.QueryRowContext(ctx,
+		`WITH before AS (SELECT `+taskColumns+` FROM tasks WHERE id = $1 FOR UPDATE)
+		 UPDATE tasks t SET cancel_requested = true,
+		     status = CASE WHEN before.picked_at IS NULL THEN 'CANCELLED' ELSE t.status END,
+		     cancelled_at = CASE WHEN before.picked_at IS NULL THEN NOW() END,
+		     error_message = CASE WHEN before.picked_at IS NULL THEN 'cancelled' ELSE t.error_message END
+		 FROM before
+		 WHERE t.id = before.id AND before.status IN ('QUEUED', 'STARTED')
+		 RETURNING `+prefixColumns("before", taskColumns),
+		id,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to request task cancellation: %w", err)
 	}
 	return t, nil
 }
@@ -764,14 +830,16 @@ type TaskAttempt struct {
 // ListOverdueTasks returns STARTED tasks that have run past their timeout plus
 // grace without the worker reporting a result, i.e. the worker was lost.
 func (db *DB) ListOverdueTasks(ctx context.Context, grace time.Duration) ([]TaskAttempt, error) {
-	rows, err := db.q.QueryContext(ctx,
+	return db.listAttempts(ctx, "overdue",
 		`SELECT id, attempt FROM tasks
 		 WHERE status = 'STARTED'
-		   AND started_at + make_interval(secs => timeout_seconds + $1::float8) < NOW()`,
-		grace.Seconds(),
-	)
+		   AND started_at + make_interval(secs => timeout_seconds + $1::float8) < NOW()`, grace.Seconds())
+}
+
+func (db *DB) listAttempts(ctx context.Context, what, query string, args ...any) ([]TaskAttempt, error) {
+	rows, err := db.q.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list overdue tasks: %w", err)
+		return nil, fmt.Errorf("failed to list %s tasks: %w", what, err)
 	}
 	defer rows.Close()
 
@@ -837,21 +905,12 @@ func (db *DB) NextDueAt(ctx context.Context) (*time.Time, error) {
 	return t, nil
 }
 
-// ResetStaleTasks requeues tasks that were picked but never started within
-// staleThreshold, e.g. because the dispatch was lost.
-func (db *DB) ResetStaleTasks(ctx context.Context, staleThreshold time.Duration) (int64, error) {
-	result, err := db.q.ExecContext(ctx,
-		`UPDATE tasks
-		 SET picked_at = NULL
-		 WHERE status = 'QUEUED'
-		   AND picked_at IS NOT NULL
-		   AND picked_at < NOW() - make_interval(secs => $1)`,
-		staleThreshold.Seconds(),
-	)
-	if err != nil {
-		return 0, fmt.Errorf("failed to reset stale tasks: %w", err)
-	}
-	return result.RowsAffected()
+// ListUnstartedTasks returns tasks picked at least age ago that aren't known
+// to have started, e.g. because the leader died while dispatching them.
+func (db *DB) ListUnstartedTasks(ctx context.Context, age time.Duration) ([]TaskAttempt, error) {
+	return db.listAttempts(ctx, "unstarted",
+		`SELECT id, attempt FROM tasks
+		 WHERE status = 'QUEUED' AND picked_at < NOW() - make_interval(secs => $1)`, age.Seconds())
 }
 
 // prefixColumns qualifies each column in a comma-separated list with table.

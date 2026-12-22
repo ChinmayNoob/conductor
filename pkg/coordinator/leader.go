@@ -35,6 +35,8 @@ const (
 	sessionCheck     = time.Second
 	// A leader whose heartbeat is older than this isn't advertised to clients.
 	leaderStale = 5 * time.Second
+	// How long a leader stepping down waits for its last dispatches.
+	handoverTimeout = 5 * time.Second
 )
 
 var errNotLeader = errors.New("not the leader")
@@ -77,7 +79,7 @@ func (s *Server) lead(ctx context.Context, sess *db.LeaderSession, epoch int64) 
 	defer cancel()
 
 	s.mu.Lock()
-	s.epoch = epoch
+	s.epoch, s.electedAt = epoch, time.Now()
 	s.fencedOut = make(chan struct{})
 	fencedOut := s.fencedOut
 	s.mu.Unlock()
@@ -86,6 +88,11 @@ func (s *Server) lead(ctx context.Context, sess *db.LeaderSession, epoch int64) 
 		s.log.Error("Failed to apply priority aging", "error", err)
 	}
 	s.rebuild(leadCtx)
+	// Only now take calls: a result that arrived during the rebuild would
+	// leave its task tracked as running.
+	s.mu.Lock()
+	s.ready = true
+	s.mu.Unlock()
 	if err := s.registerExamples(leadCtx); err != nil {
 		s.log.Error("Failed to register example workflows", "error", err)
 	}
@@ -134,12 +141,29 @@ watch:
 	}
 	ticker.Stop()
 
-	s.mu.Lock()
-	s.epoch = 0
-	s.mu.Unlock()
+	// Hand over cleanly: stop dispatching, but let the tasks on their way to
+	// workers arrive, and record it, while this coordinator still leads. If it
+	// was deposed, those writes are fenced and fail at once.
 	cancel()
 	wg.Wait()
+	waitTimeout(&s.sends, handoverTimeout)
+	s.mu.Lock()
+	s.epoch, s.ready = 0, false
+	s.mu.Unlock()
 	s.resetState()
+}
+
+// waitTimeout waits for wg, but no longer than d.
+func waitTimeout(wg *sync.WaitGroup, d time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
+	}
 }
 
 // fenced runs fn in a transaction that only commits while this coordinator
@@ -172,7 +196,7 @@ func (s *Server) fencedStmt(_ context.Context, fn func(q *db.DB) error) error {
 func (s *Server) isLeader() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.epoch != 0
+	return s.ready
 }
 
 // Epoch returns the current leadership epoch, or 0 when not leading.
@@ -236,7 +260,7 @@ func (s *Server) rebuild(ctx context.Context) {
 		}
 		s.workers[uint32(r.ID)] = &Worker{
 			ID: uint32(r.ID), Address: r.Address, LastSeen: r.LastSeen, IsHealthy: true,
-			Draining: r.Status == "draining", Slots: max(r.Slots, 1), Labels: r.Labels,
+			Draining: r.Status == "draining", Slots: max(r.Slots, 1), Labels: r.Labels, Exclusive: r.Exclusive,
 			client: grpcapi.NewWorkerServiceClient(conn), conn: conn,
 		}
 	}
@@ -247,30 +271,14 @@ func (s *Server) rebuild(ctx context.Context) {
 		s.log.Error("Failed to load dispatched tasks", "error", err)
 	}
 	restored := 0
-	s.mu.Lock()
 	for _, t := range tasks {
-		if t.WorkerID == nil {
-			continue // picked but not started; the stale-task reset covers it
+		// One that isn't known to have started is either claimed by a worker
+		// in its next heartbeat or requeued. (Its worker_id, if any, is from an
+		// earlier attempt.) If its worker is gone, overdue detection covers it.
+		if t.StartedAt != nil && t.WorkerID != nil && s.trackRunning(t) {
+			restored++
 		}
-		w, ok := s.workers[uint32(*t.WorkerID)]
-		if !ok {
-			continue // its worker is gone; overdue detection covers it
-		}
-		start := time.Now()
-		if t.StartedAt != nil {
-			start = *t.StartedAt
-		}
-		s.inFlight[t.ID] = dispatchedTask{
-			workerID:  w.ID,
-			attempt:   t.Attempt,
-			deadline:  start.Add(time.Duration(t.TimeoutSeconds)*time.Second + lostTaskGrace),
-			namespace: t.Namespace,
-			queue:     t.Queue,
-		}
-		w.inFlight++
-		restored++
 	}
-	s.mu.Unlock()
 	s.log.Info("Restored state", "workers", len(records), "running_tasks", restored)
 }
 

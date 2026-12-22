@@ -6,6 +6,8 @@ import (
 
 	"github.com/ChinmayNoob/conductor/pkg/grpcapi"
 	"github.com/google/uuid"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 // newTestServer builds a Server without a database or background loops.
@@ -15,6 +17,7 @@ func newTestServer(workerIDs ...uint32) *Server {
 		workers:  make(map[uint32]*Worker),
 		inFlight: make(map[uuid.UUID]dispatchedTask),
 		wake:     make(chan struct{}, 1),
+		opts:     Options{DialOptions: []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}},
 	}
 	for _, id := range workerIDs {
 		s.workers[id] = &Worker{

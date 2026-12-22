@@ -38,6 +38,7 @@ conductorctl workflow start order_pipeline -input '{"order_id": "A1"}' -wait</co
     <dl class="fields">
       <dt><code>name</code> (required)</dt><dd>1 to 63 characters: lowercase letters, digits, <code>-</code> or <code>_</code>, starting with a letter or digit. Unique per namespace; applying again creates a new version.</dd>
       <dt><code>description</code></dt><dd>Shown in listings and the dashboard.</dd>
+      <dt><code>tool</code></dt><dd><code>true</code> offers the workflow to AI tools as a tool of its own, over <a href="{{link:ai#mcp}}">MCP</a>. Needs a description.</dd>
       <dt><code>inputs</code></dt><dd>Declared inputs: each may be <code>required: true</code>, have a <code>default</code>, and a <code>description</code>. When inputs are declared, a run may pass only those. Without declarations, any input is accepted.</dd>
       <dt><code>defaults</code></dt><dd>Step options applied to every step: <code>retries</code>, <code>retry_delay</code>, <code>timeout</code>, <code>priority</code>, <code>queue</code>, <code>labels</code>.</dd>
       <dt><code>budget</code></dt><dd><code>max_tokens</code> and/or <code>max_cost_usd</code> for model calls across the run. Going over fails the run, which compensates like any failure.</dd>

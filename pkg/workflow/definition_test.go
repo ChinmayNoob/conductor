@@ -317,3 +317,13 @@ steps:
 		t.Fatalf("summary = %q", spec.Command)
 	}
 }
+
+func TestToolsNeedADescription(t *testing.T) {
+	const steps = "\nsteps: [{name: a, run: 'true'}]"
+	if _, err := Parse([]byte("name: x\ntool: true" + steps)); err == nil || !strings.Contains(err.Error(), "description") {
+		t.Errorf("without a description: %v", err)
+	}
+	if d, err := Parse([]byte("name: x\ntool: true\ndescription: Does x" + steps)); err != nil || !d.Tool {
+		t.Errorf("with one: %v, %v", d, err)
+	}
+}

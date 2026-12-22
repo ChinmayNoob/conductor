@@ -165,7 +165,7 @@ conductorctl workflow cancel <id>                   # cancel running steps, comp
 - Steps take `retries`, `retry_delay`, `timeout`, `priority`, `queue` and `labels`, and `defaults:` sets them for every step.
 - Each run keeps a snapshot of the definition version it started with, so editing a workflow never affects runs in flight.
 
-Bundled examples: `trip_booking`, `trip_booking_fail`, `trip_booking_slow` and `order_pipeline` (in [examples/workflows](examples/workflows)).
+Bundled examples: `trip_booking`, `trip_booking_fail`, `trip_booking_slow`, `order_pipeline` and `release_service` (in [examples/workflows](examples/workflows)).
 
 ## AI steps
 
@@ -209,6 +209,20 @@ conductorctl ai workflow "fetch and render in parallel, then publish" -save   # 
 ```
 
 Design notes: [ADR 0003](docs/adr/0003-ai-features.md). For tests and demos, `docker compose --profile mock-llm` runs a free scripted model server.
+
+### From Claude, Cursor and other AI tools (MCP)
+
+The API is also an [MCP](https://modelcontextprotocol.io) server, at `/mcp`. Connect a tool to it with an API key:
+
+```bash
+claude mcp add --transport http conductor http://localhost:8081/mcp --header "Authorization: Bearer $CONDUCTOR_API_KEY"
+```
+
+Then ask for things in your own words: "release checkout 1.4.2", "why did last night's run fail?". A workflow with `tool: true` becomes a tool of its own, with its inputs as arguments (see [release_service.yaml](examples/workflows/release_service.yaml)); the others are started by name. For tools that only start local programs, `conductorctl mcp` does the same over stdin and stdout.
+
+- **Long runs don't block.** With clients that support MCP's [Tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview), such as Claude Code, a run is returned as a task at once and followed until it ends. The task is the run itself, so it outlives a restart of the client, the API or the leader.
+- **People approve, models don't.** When a run reaches an `approval` step, the client asks the person using it. There is no tool that approves.
+- **The key is the limit.** A tool can do what its key can do, in its namespace: start, follow and cancel runs of workflows that people wrote. It can't define workflows or run commands.
 
 ## Schedules
 
@@ -254,6 +268,7 @@ Every `/v1` route needs `Authorization: Bearer <api key>`. Admin keys may add `X
 | Schedules | `POST /v1/schedules` · `GET /v1/schedules` · `GET`/`DELETE /v1/schedules/{name}` · `POST /v1/schedules/{name}/{pause,resume,trigger}` |
 | Queues | `GET /v1/queues` · `PUT`/`DELETE /v1/queues/{name}` |
 | Admin | `GET /v1/workers` · `GET /v1/cluster` · `POST`/`GET /v1/namespaces` · `PUT /v1/namespaces/{name}` · `POST`/`GET /v1/api-keys` · `DELETE /v1/api-keys/{id}` |
+| AI tools | `POST /mcp` (Model Context Protocol) |
 | Service | `GET /health` · `GET /openapi.json` (no auth) |
 
 The whole API is described in OpenAPI 3.0: the server has it at `/openapi.json` (no key needed), and [`docs/openapi.json`](docs/openapi.json) is the same file. Use it to generate a client for another language or to browse the API in a tool such as Swagger UI or Postman.

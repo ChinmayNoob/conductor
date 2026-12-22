@@ -11,6 +11,8 @@
 curl -s -H "Authorization: Bearer $CONDUCTOR_API_KEY" \
      -d '{"command": "echo hi", "priority": 2}' $CONDUCTOR_URL/v1/tasks</code></pre>
 
+    <p>AI tools use <code>POST /mcp</code> with the same keys: see <a href="{{link:ai#mcp}}">Conductor as a tool</a>.</p>
+
     <h2 id="tasks">Tasks</h2>
     <div class="table-wrap"><table>
       <thead><tr><th>Route</th><th>Does</th></tr></thead>
@@ -130,7 +132,10 @@ conductorctl namespace create|set NAME [-max-pending N] [-max-concurrency N]
 conductorctl namespace list
 conductorctl apikey create NAME [-namespace NS] [-admin]
 conductorctl apikey list
-conductorctl apikey revoke ID</code></pre>
+conductorctl apikey revoke ID
+
+# AI tools
+conductorctl mcp                              # serve MCP over stdin and stdout</code></pre>
 
     <h2 id="sdk">Go SDK</h2>
     <p>The <code>pkg/client</code> package wraps the whole API with typed requests and responses. It is what <code>conductorctl</code> and the Kubernetes operator use.</p>

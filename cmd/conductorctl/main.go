@@ -77,6 +77,10 @@ Admin:
   apikey list
   apikey revoke <id>
 
+AI tools:
+  mcp                          Serve MCP over stdin and stdout, for Claude, Cursor
+                               and others (they can also use the API's /mcp directly)
+
   version                      Print conductorctl's version
 
 Global flags:
@@ -127,6 +131,8 @@ func (a *cli) run(ctx context.Context, args []string) error {
 	case "version":
 		fmt.Println(version)
 		return nil
+	case "mcp":
+		return a.mcp(ctx)
 	case "stats":
 		return a.stats(ctx)
 	case "dlq":

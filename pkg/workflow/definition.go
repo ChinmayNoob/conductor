@@ -51,12 +51,14 @@ var (
 )
 
 type Definition struct {
-	Name        string           `yaml:"name" json:"name"`
-	Description string           `yaml:"description,omitempty" json:"description,omitempty"`
-	Inputs      map[string]Input `yaml:"inputs,omitempty" json:"inputs,omitempty"`
-	Defaults    Options          `yaml:"defaults,omitempty" json:"defaults,omitempty"`
-	Budget      *Budget          `yaml:"budget,omitempty" json:"budget,omitempty"`
-	Steps       []Step           `yaml:"steps" json:"steps"`
+	Name        string `yaml:"name" json:"name"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+	// Tool offers the workflow to AI tools as a tool of its own, over MCP.
+	Tool     bool             `yaml:"tool,omitempty" json:"tool,omitempty"`
+	Inputs   map[string]Input `yaml:"inputs,omitempty" json:"inputs,omitempty"`
+	Defaults Options          `yaml:"defaults,omitempty" json:"defaults,omitempty"`
+	Budget   *Budget          `yaml:"budget,omitempty" json:"budget,omitempty"`
+	Steps    []Step           `yaml:"steps" json:"steps"`
 }
 
 // Input declares a workflow input. When a definition declares inputs, runs
@@ -396,6 +398,9 @@ func (d *Definition) Validate() error {
 
 	if !nameRe.MatchString(d.Name) {
 		add("name %q must be lowercase letters, digits, '-' or '_' (max 63)", d.Name)
+	}
+	if d.Tool && strings.TrimSpace(d.Description) == "" {
+		add("a workflow with 'tool: true' needs a description: it tells the model when to use it")
 	}
 	for name := range d.Inputs {
 		if !envKeyRe.MatchString(name) {

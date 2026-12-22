@@ -34,6 +34,7 @@ type Server struct {
 	maxRequestBytes int64
 	log             *slog.Logger
 	assistant       *ai.Assistant
+	version         string
 
 	openAPIOnce sync.Once // builds openAPI
 	openAPI     []byte
@@ -47,6 +48,9 @@ func NewServer(database *db.DB, coordinator grpcapi.CoordinatorServiceClient, ma
 		log:             slog.Default(),
 	}
 }
+
+// SetVersion sets the version the server reports to MCP clients.
+func (s *Server) SetVersion(v string) { s.version = v }
 
 // access is which API keys may call a route.
 type access int
@@ -142,6 +146,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		mux.Handle(r.pattern, h)
 	}
+	mux.Handle("POST /mcp", s.authenticate(s.mcpHandler(mux)))
 
 	// Tracing wraps everything but health checks. otelhttp names each span
 	// once the mux has matched a route.
@@ -277,7 +282,7 @@ func cors(next http.Handler) http.Handler {
 		// Auth uses bearer tokens, not cookies, so allowing any origin is safe.
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Conductor-Namespace")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Conductor-Namespace, Mcp-Method, Mcp-Name, Mcp-Protocol-Version")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

@@ -18,12 +18,14 @@ import (
 // --- Definitions ---
 
 type definitionJSON struct {
-	Name        string               `json:"name"`
-	Version     int                  `json:"version"`
-	Description string               `json:"description,omitempty"`
-	Steps       int                  `json:"steps"`
-	CreatedAt   time.Time            `json:"created_at"`
-	Definition  *workflow.Definition `json:"definition,omitempty"`
+	Name        string                    `json:"name"`
+	Version     int                       `json:"version"`
+	Description string                    `json:"description,omitempty"`
+	Steps       int                       `json:"steps"`
+	Inputs      map[string]workflow.Input `json:"inputs,omitempty" doc:"Omitted if the workflow declares none and so accepts any."`
+	Tool        bool                      `json:"tool,omitempty" doc:"Whether AI tools see it as a tool of its own, over MCP."`
+	CreatedAt   time.Time                 `json:"created_at"`
+	Definition  *workflow.Definition      `json:"definition,omitempty"`
 }
 
 func toDefinitionJSON(d *db.Definition, full bool) (definitionJSON, error) {
@@ -31,7 +33,8 @@ func toDefinitionJSON(d *db.Definition, full bool) (definitionJSON, error) {
 	if err != nil {
 		return definitionJSON{}, err
 	}
-	out := definitionJSON{Name: d.Name, Version: d.Version, Description: def.Description, Steps: len(def.Steps), CreatedAt: d.CreatedAt}
+	out := definitionJSON{Name: d.Name, Version: d.Version, Description: def.Description, Steps: len(def.Steps),
+		Inputs: def.Inputs, Tool: def.Tool, CreatedAt: d.CreatedAt}
 	if full {
 		out.Definition = def
 	}

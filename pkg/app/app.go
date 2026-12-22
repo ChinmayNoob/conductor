@@ -93,6 +93,9 @@ func RunCoordinator(ctx context.Context, cfg *config.Config) error {
 	return err
 }
 
+// Version is the version Conductor reports, set by the command.
+var Version = "dev"
+
 // RunAPI serves the HTTP API.
 func RunAPI(ctx context.Context, cfg *config.Config) error {
 	defer startTracing(ctx, "conductor-api")()
@@ -125,6 +128,7 @@ func RunAPI(ctx context.Context, cfg *config.Config) error {
 
 	srv := api.NewServer(database, coord, cfg.MaxRequestBytes)
 	srv.SetAssistant(assistant)
+	srv.SetVersion(Version)
 	metrics.AddReadyCheck("database", database.Ping)
 	metrics.Serve(ctx, cfg.MetricsListen)
 	httpServer := &http.Server{

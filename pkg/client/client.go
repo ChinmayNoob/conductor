@@ -43,6 +43,13 @@ func (c *Client) WithNamespace(ns string) *Client {
 	return &cp
 }
 
+// WithHTTPClient returns a copy of the client that sends requests with h.
+func (c *Client) WithHTTPClient(h *http.Client) *Client {
+	cp := *c
+	cp.http = h
+	return &cp
+}
+
 // APIError is returned for non-2xx responses.
 type APIError struct {
 	StatusCode int
@@ -384,8 +391,20 @@ type Definition struct {
 	CreatedAt   time.Time       `json:"created_at"`
 	Definition  json.RawMessage `json:"definition,omitempty"`
 
+	// Inputs is nil if the workflow declares none and so accepts any.
+	Inputs map[string]WorkflowInput `json:"inputs,omitempty"`
+	// Tool is whether AI tools see the workflow as a tool of its own.
+	Tool bool `json:"tool,omitempty"`
+
 	// Created is false when the uploaded definition matched the latest version.
 	Created bool `json:"-"`
+}
+
+// WorkflowInput is an input a workflow declares.
+type WorkflowInput struct {
+	Required    bool    `json:"required,omitempty"`
+	Default     *string `json:"default,omitempty"`
+	Description string  `json:"description,omitempty"`
 }
 
 // ApplyDefinition uploads a workflow definition (YAML or JSON). An unchanged
@@ -499,13 +518,32 @@ func (c *Client) GetWorkflow(ctx context.Context, id string) (*Workflow, error) 
 	return &wf, err
 }
 
+// ListWorkflows lists runs, newest first (limit 0 = the API's default).
 func (c *Client) ListWorkflows(ctx context.Context, limit int) ([]Workflow, error) {
-	path := "/v1/workflows"
-	if limit > 0 {
-		path += "?limit=" + strconv.Itoa(limit)
+	return c.FindWorkflows(ctx, WorkflowFilter{Limit: limit})
+}
+
+// WorkflowFilter selects runs. Empty fields don't filter.
+type WorkflowFilter struct {
+	Workflow string // definition name
+	Status   string
+	Limit    int // 0 = the API's default
+}
+
+// FindWorkflows lists the runs that match, newest first, without their steps.
+func (c *Client) FindWorkflows(ctx context.Context, f WorkflowFilter) ([]Workflow, error) {
+	q := url.Values{}
+	if f.Workflow != "" {
+		q.Set("workflow", f.Workflow)
+	}
+	if f.Status != "" {
+		q.Set("status", f.Status)
+	}
+	if f.Limit > 0 {
+		q.Set("limit", strconv.Itoa(f.Limit))
 	}
 	var wfs []Workflow
-	_, err := c.do(ctx, http.MethodGet, path, nil, &wfs)
+	_, err := c.do(ctx, http.MethodGet, "/v1/workflows?"+q.Encode(), nil, &wfs)
 	return wfs, err
 }
 

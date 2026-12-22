@@ -1443,11 +1443,22 @@
           "description": {
             "type": "string"
           },
+          "inputs": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/WorkflowInput"
+            },
+            "description": "Omitted if the workflow declares none and so accepts any.",
+            "type": "object"
+          },
           "name": {
             "type": "string"
           },
           "steps": {
             "type": "integer"
+          },
+          "tool": {
+            "description": "Whether AI tools see it as a tool of its own, over MCP.",
+            "type": "boolean"
           },
           "version": {
             "type": "integer"
@@ -1790,6 +1801,9 @@
               "$ref": "#/components/schemas/StepDefinition"
             },
             "type": "array"
+          },
+          "tool": {
+            "type": "boolean"
           }
         },
         "required": [

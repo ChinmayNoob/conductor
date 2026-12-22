@@ -89,6 +89,27 @@ sequenceDiagram
       <li>The dashboard shows an agent's whole conversation, each call, its task and its cost.</li>
     </ul>
 
+    <h2 id="mcp">Conductor as a tool for Claude, Cursor and others</h2>
+    <p>The API serves the <a href="https://modelcontextprotocol.io">Model Context Protocol</a> at <code>/mcp</code>, so AI tools can run workflows. Connect one with an API key:</p>
+<pre><code>claude mcp add --transport http conductor http://localhost:8081/mcp \
+  --header "Authorization: Bearer $CONDUCTOR_API_KEY"</code></pre>
+    <p>For tools that only start local programs, <code>conductorctl mcp</code> serves the same over stdin and stdout; it reads <code>CONDUCTOR_URL</code> and <code>CONDUCTOR_API_KEY</code>.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Tool</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><em>your workflow's name</em></td><td>Every workflow with <code>tool: true</code> is a tool of its own. Its description tells the model when to use it, and its inputs are the arguments.</td></tr>
+        <tr><td><code>list_workflows</code>, <code>start_workflow</code></td><td>See and start any workflow in the namespace.</td></tr>
+        <tr><td><code>get_run</code>, <code>list_runs</code>, <code>cancel_run</code></td><td>Follow runs: progress, outputs, errors. <code>get_run</code> can wait up to 50 seconds for a run to finish.</td></tr>
+        <tr><td><code>list_approvals</code></td><td>What waits for a person. No tool approves.</td></tr>
+      </tbody>
+    </table></div>
+    <ul>
+      <li><strong>Long runs</strong> use MCP's Tasks extension where the client supports it: the call returns the run as a task at once, and the client follows it. The task's ID is the run's ID, so nothing extra is stored, any API server can answer, and a restart on either side loses nothing. Other clients get the result if it comes within 20 seconds, and otherwise the run's ID.</li>
+      <li><strong>Approval steps</strong> ask the person using the client, with the step's message. Only their answer decides; closing the question leaves the step waiting. A client that can't ask says where to approve instead.</li>
+      <li><strong>Access</strong> is the API key's: use one bound to a namespace, not an admin key. The tools can't define workflows or submit tasks, because those run arbitrary commands.</li>
+      <li>The server is stateless and speaks protocol version 2026-07-28 and the ones before it.</li>
+    </ul>
+
     <h2 id="assistant">The operations assistant</h2>
     <p>Opt a namespace in with <code>conductorctl namespace set NAME -ai-assist</code>. The assistant advises; it never acts. It doesn't change retries, and it can't save anything.</p>
     <div class="table-wrap"><table>

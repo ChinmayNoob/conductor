@@ -2,7 +2,7 @@
 # module's Go client):
 #
 #   docker build -f operator/Dockerfile -t conductor-operator:dev .
-FROM golang:1.26-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
 WORKDIR /src
 
 COPY go.mod go.sum ./
@@ -11,8 +11,8 @@ RUN cd operator && go mod download
 
 COPY pkg ./pkg
 COPY operator ./operator
-ARG VERSION=dev
-RUN cd operator && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/conductor-operator .
+ARG TARGETOS TARGETARCH
+RUN cd operator && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w" -o /out/conductor-operator .
 
 FROM gcr.io/distroless/static:nonroot
 COPY --from=build /out/conductor-operator /conductor-operator

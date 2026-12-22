@@ -1,0 +1,43 @@
+# Release binaries, built by .github/workflows/release.yml when a version tag
+# (v1.2.3) is pushed. Try it without publishing anything:
+#
+#   goreleaser release --snapshot --clean
+version: 2
+project_name: conductor
+
+before:
+  hooks:
+    - go mod verify
+
+builds:
+  - &build
+    id: conductor
+    main: ./cmd/conductor
+    binary: conductor
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+    mod_timestamp: "{{ .CommitTimestamp }}" # the same commit builds the same files
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+  - <<: *build
+    id: conductorctl
+    main: ./cmd/conductorctl
+    binary: conductorctl
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md, CHANGELOG.md, .env.example]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  disable: true # the notes come from CHANGELOG.md
+
+release:
+  prerelease: auto

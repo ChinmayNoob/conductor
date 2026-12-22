@@ -368,6 +368,8 @@ CONDUCTOR_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5433/postgre
 
 CI runs lint, unit and database tests with the race detector, the end-to-end suite over plaintext (with tracing and the observability stack on) and mutual TLS, the operator's tests, the chart's lint and render checks, and the end-to-end suite again on a kind cluster, with dev Postgres and with CloudNativePG. The chaos suite runs nightly.
 
+To release a version, give it a section in [CHANGELOG.md](CHANGELOG.md) and push its tag (`git tag v0.1.0 && git push origin v0.1.0`). [release.yml](.github/workflows/release.yml) then publishes binaries, images for amd64 and arm64, and the Helm chart.
+
 ## Reliability and performance
 
 - **High availability:** killing the leader coordinator mid-workflow loses nothing; a standby takes over in 0.5–1 s.

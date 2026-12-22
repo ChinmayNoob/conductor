@@ -18,6 +18,9 @@ import (
 	"github.com/ChinmayNoob/conductor/pkg/client"
 )
 
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
 const usage = `Usage: conductorctl [global flags] <command> [args] [flags]
 
 Tasks:
@@ -74,6 +77,8 @@ Admin:
   apikey list
   apikey revoke <id>
 
+  version                      Print conductorctl's version
+
 Global flags:
   -url URL       API URL (env CONDUCTOR_URL, default http://localhost:8081)
   -api-key KEY   API key (env CONDUCTOR_API_KEY)
@@ -119,6 +124,9 @@ func main() {
 
 func (a *cli) run(ctx context.Context, args []string) error {
 	switch args[0] {
+	case "version":
+		fmt.Println(version)
+		return nil
 	case "stats":
 		return a.stats(ctx)
 	case "dlq":

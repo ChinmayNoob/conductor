@@ -24,6 +24,11 @@ jobs:
         with:
           version: v2.5.0
           args: --build-tags e2e
+      - name: The release configuration is valid
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: check
 
   test:
     name: unit + database tests

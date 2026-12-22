@@ -51,7 +51,7 @@ All three are subcommands of one binary, `conductor`, shipped as one Docker imag
 
 ## Quickstart
 
-**With Docker Compose** (Docker and Go 1.24+):
+**With Docker Compose** (Docker and Go 1.26+):
 
 ```bash
 git clone https://github.com/ChinmayNoob/conductor.git && cd conductor

@@ -7,7 +7,7 @@ CONTROLLER_GEN      ?= go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0
 COMPOSE             ?= docker compose
 WORKERS             ?= 3
 
-.PHONY: help build test test-db lint fmt proto up down logs e2e chaos bench clean \
+.PHONY: help build test test-db lint fmt proto up down logs e2e demo chaos bench clean \
         operator operator-generate helm-lint kind-up kind-down e2e-k8s docs docs-publish
 
 help: ## Show this help
@@ -46,6 +46,9 @@ logs: ## Follow logs from all services
 
 e2e: up ## Run the end-to-end suite against the running stack
 	go test -tags e2e -count=1 -v -timeout 15m ./test/e2e/...
+
+demo: up ## Kill the leader in the middle of a workflow and watch the run carry on
+	go run ./examples/failover
 
 CHAOS_FILES := -f docker-compose.yml -f docker-compose.chaos.yml
 

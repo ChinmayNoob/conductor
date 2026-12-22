@@ -15,7 +15,9 @@ Run shell commands, HTTP calls and containers across a cluster of workers, with:
 
 Postgres is the only dependency.
 
-![The dashboard's workflow run page: the failed step, why, and what was undone](docs/images/dashboard-workflow.png)
+![A terminal recording: the leading coordinator is killed while two workflow steps run; the standby takes over in under a second and all five steps finish in five attempts](docs/images/failover.gif)
+
+*The leader is killed in the middle of a workflow. A standby takes over and the run finishes, with no step lost or repeated. Try it with `make demo`.*
 
 > **Status:** pre-1.0 and under active development. See [DEVLOG.md](DEVLOG.md) for how it's built, with diagrams.
 >
@@ -268,6 +270,8 @@ wf, _ = c.WaitForWorkflow(ctx, wf.ID)
 
 **Dashboard** at `/ui` (`/` redirects there), built into the binary. Sign in with an API key; it acts with that key's permissions. It shows what is running and waiting, every task with its attempts and live output, workflow runs drawn as a live diagram of which step failed and what was undone, approvals waiting for a decision, agent conversations, and workers, schedules and the dead-letter queue. You can cancel, requeue, pause or resume queues and schedules, and run schedules now. Design notes: [ADR 0002](docs/adr/0002-dashboard-stack.md).
 
+![The dashboard's workflow run page: the failed step, why, and what was undone](docs/images/dashboard-workflow.png)
+
 **Live output** from the CLI or HTTP:
 
 ```bash
@@ -350,6 +354,7 @@ make help        # list targets
 make test        # unit tests
 make lint        # golangci-lint (runs in Docker)
 make up          # start the stack with 3 workers
+make demo        # kill the leader mid-workflow and watch the run carry on
 make e2e         # end-to-end suite against the running stack
 make chaos       # chaos suite: faults injected under load, then invariant checks
 make bench       # benchmarks at 1, 10 and 50 workers

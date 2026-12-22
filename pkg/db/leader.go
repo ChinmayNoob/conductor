@@ -83,6 +83,7 @@ func (s *LeaderSession) Ping(ctx context.Context) error {
 // takes until its connection is given up (see peerTimeout).
 func (s *LeaderSession) Release() {
 	s.inUse <- struct{}{}
+	defer func() { <-s.inUse }() // a ping that comes too late gets an error
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if s.held {

@@ -126,6 +126,24 @@ func TestReleasedLeaderSessionIsNotReused(t *testing.T) {
 	}
 }
 
+// The leader pings from a goroutine of its own, which may get going only after
+// the session was given up.
+func TestPingAfterReleaseReturns(t *testing.T) {
+	db := testDB(t)
+	s := must[*LeaderSession](t)(db.NewLeaderSession(context.Background()))
+	s.Release()
+	result := make(chan error, 1)
+	go func() { result <- s.Ping(context.Background()) }()
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("a session that was given up still answers")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the ping waits forever")
+	}
+}
+
 func TestEpochFencing(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()

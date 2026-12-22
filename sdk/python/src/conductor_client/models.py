@@ -99,6 +99,26 @@ class WorkflowInput:
 
 
 @dataclass(frozen=True, kw_only=True)
+class CodeSpec:
+    """Where the function of a workflow as code is."""
+
+    app: str
+    version: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class CodeState:
+    """How far a run of a workflow as code is, besides its steps."""
+
+    app: str
+    version: int  # of the code
+    turn: int  # how often a process took the run, at its start or after a wait
+    state: str = ""  # running, queued (for a process) or waiting; empty once it has ended
+    result: Any = None  # what the function returned, unless that is larger than 16 KiB
+    result_bytes: int = 0
+
+
+@dataclass(frozen=True, kw_only=True)
 class Definition:
     """A stored version of a workflow definition."""
 
@@ -109,15 +129,16 @@ class Definition:
     description: str = ""
     inputs: dict[str, WorkflowInput] | None = None  # None: declares none, so accepts any
     tool: bool = False
+    code: CodeSpec | None = None  # for a workflow as code, which has no steps beforehand
     definition: dict[str, Any] | None = None  # not in lists
     created: bool = False  # from apply: False if it equals the latest version
 
 
 @dataclass(frozen=True, kw_only=True)
 class StepWait:
-    """What an approval or signal step waits for."""
+    """What an approval, signal or sleep step waits for."""
 
-    kind: str  # approval or signal
+    kind: str  # approval, signal or sleep
     waiting: bool
     message: str = ""  # the question, or the signal's name
     deadline: datetime | None = None
@@ -164,6 +185,13 @@ class StepState:
     agent: AgentState | None = None
     items: dict[str, int] = field(default_factory=dict)  # of a for_each step: how many per status
     inherited_from: str | None = None  # the run that did the step, if a fork took over its result
+    # Of a workflow as code:
+    kind: str = ""  # run, sleep, approval, signal or task
+    call: str = ""  # what it does, like pack("box-1")
+    attempt: int = 0  # how often its function was called
+    retry_at: datetime | None = None
+    result: Any = None  # unless it is larger than 16 KiB
+    result_bytes: int = 0
     # Only of a run as it was, from runs.get with at:
     started_at: datetime | None = None
     ended_at: datetime | None = None
@@ -217,6 +245,7 @@ class Run:
     steps: list[StepState] = field(default_factory=list)  # not in lists
     forked_from: ForkOrigin | None = None
     forks: list[Fork] = field(default_factory=list)  # not in lists
+    code: CodeState | None = None  # of a workflow as code; not in lists
     as_of: AsOf | None = None  # not the run as it is, but as it was
     created: bool = False  # from start and fork: False if the idempotency key matched an earlier run
 

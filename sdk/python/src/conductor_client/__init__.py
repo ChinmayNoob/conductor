@@ -2,12 +2,24 @@
 
 - ``Client`` and ``AsyncClient`` talk to the server.
 - ``Workflow`` writes a workflow definition in Python.
+- ``App`` runs workflows that are ordinary Python functions.
 - ``conductor_client.task`` is for scripts that run as a task.
 """
 
 from . import task
 from ._async_client import AsyncClient
 from ._client import Client
+from .app import App
+from .context import (
+    Context,
+    CurrentStep,
+    Decision,
+    Handle,
+    PermanentError,
+    StepFailed,
+    TaskResult,
+    current_step,
+)
 from .errors import (
     APIError,
     ConductorError,
@@ -24,6 +36,8 @@ from .models import (
     Approval,
     AsOf,
     Attempt,
+    CodeSpec,
+    CodeState,
     Definition,
     Fork,
     ForkOrigin,
@@ -47,7 +61,18 @@ from .models import (
 from .workflow import Step, Workflow, item, item_field, item_index, run_id
 
 __all__ = [
+    "CodeSpec",
+    "CodeState",
+    "current_step",
+    "TaskResult",
+    "StepFailed",
+    "PermanentError",
+    "Handle",
+    "Decision",
+    "CurrentStep",
+    "Context",
     "APIError",
+    "App",
     "AgentCall",
     "AgentRun",
     "AgentState",

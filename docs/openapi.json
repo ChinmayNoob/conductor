@@ -1253,6 +1253,9 @@
             "description": "How often that failed.",
             "type": "integer"
           },
+          "has_undo": {
+            "type": "boolean"
+          },
           "inherited": {
             "description": "Whether the run took it over from the one it was forked from.",
             "type": "boolean"

@@ -147,6 +147,9 @@ milliseconds before `task.started`.
   the moment in between.
 - New columns that matter to a run's state need a line in the triggers and in
   the fold. The comparison after every coordinator test fails without it.
+- The simulation (ADR 0005) forks runs in the middle of its storms. At the end
+  it checks what each fork kept and did again, and that every history ends
+  where the tables are.
 - History grows with its runs: about 1.3 KB for each task of a run. Set
   `CONDUCTOR_RETENTION` on busy clusters.
 - Not done: forking from the middle of a list or of an agent's conversation,

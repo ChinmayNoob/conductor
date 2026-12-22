@@ -348,9 +348,23 @@ func (c *Client) TaskLogs(ctx context.Context, id string, follow bool, w io.Writ
 	if follow {
 		path += "?follow=true"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	body, err := c.stream(ctx, path)
 	if err != nil {
 		return err
+	}
+	defer body.Close()
+	_, err = io.Copy(w, body)
+	if ctx.Err() != nil {
+		return nil // stopped following
+	}
+	return err
+}
+
+// stream opens a response to read as it arrives.
+func (c *Client) stream(ctx context.Context, path string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return nil, err
 	}
 	if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
@@ -358,13 +372,13 @@ func (c *Client) TaskLogs(ctx context.Context, id string, follow bool, w io.Writ
 	if c.namespace != "" {
 		req.Header.Set("X-Conductor-Namespace", c.namespace)
 	}
-	// No client timeout: a followed task may run for a long time.
+	// No client timeout: what is followed may run for a long time.
 	resp, err := (&http.Client{Transport: c.http.Transport}).Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
+		defer resp.Body.Close()
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		var e struct {
 			Error string `json:"error"`
@@ -372,13 +386,9 @@ func (c *Client) TaskLogs(ctx context.Context, id string, follow bool, w io.Writ
 		if json.Unmarshal(raw, &e) != nil || e.Error == "" {
 			e.Error = strings.TrimSpace(string(raw))
 		}
-		return &APIError{StatusCode: resp.StatusCode, Message: e.Error}
+		return nil, &APIError{StatusCode: resp.StatusCode, Message: e.Error}
 	}
-	_, err = io.Copy(w, resp.Body)
-	if ctx.Err() != nil {
-		return nil // stopped following
-	}
-	return err
+	return resp.Body, nil
 }
 
 // WaitForTask polls until the task finishes or ctx is done.
@@ -492,8 +502,16 @@ type WorkflowStep struct {
 	CompensationTaskStatus string            `json:"compensation_task_status,omitempty"`
 	Wait                   *StepWait         `json:"wait,omitempty"` // approval and signal steps
 	AgentRunID             string            `json:"agent_run_id,omitempty"`
+	Agent                  *AgentState       `json:"agent,omitempty"` // agent steps
 	// Items counts a for_each step's items by status.
 	Items map[string]int `json:"items,omitempty"`
+}
+
+// AgentState is how far an agent step's agent is.
+type AgentState struct {
+	Turn      int    `json:"turn"`
+	Phase     string `json:"phase"` // think (a model call) or act (tool calls)
+	ToolCalls int    `json:"tool_calls"`
 }
 
 // Progress is the step's status, with how far its items are if it has any,

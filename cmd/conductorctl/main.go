@@ -46,8 +46,9 @@ Workflows:
   workflow defs                List definitions
   workflow show <name> [-version N]
   workflow start <name> [-input JSON] [-version N] [-key K] [-wait]
-  workflow get|watch|cancel <id>
+  workflow get|cancel <id>
   workflow items <id> <step>   The items of a step with for_each
+  workflow watch [-logs] <id>  Follow a run live; -logs prints what its steps write
   workflow approve|reject <id> <step> [-comment C]
   workflow signal <id> <name> [-data JSON]
   approvals                    Approval steps waiting for a decision
@@ -202,7 +203,7 @@ func (a *cli) run(ctx context.Context, args []string) error {
 	case "workflow items":
 		return a.workflowItems(ctx, rest)
 	case "workflow watch":
-		return id(func(x string) error { return a.workflowWatch(ctx, x) })
+		return a.workflowWatchCmd(ctx, rest)
 	case "workflow cancel":
 		return id(func(x string) error { return a.printWorkflow(a.c.CancelWorkflow(ctx, x)) })
 	case "workflow approve", "workflow reject":
@@ -598,7 +599,7 @@ func (a *cli) workflowStart(ctx context.Context, args []string) error {
 		return err
 	}
 	if *wait {
-		return a.workflowWatch(ctx, wf.ID)
+		return a.workflowWatch(ctx, wf.ID, false)
 	}
 	return a.printWorkflow(wf, nil)
 }
@@ -627,36 +628,101 @@ func (a *cli) workflowList(ctx context.Context, args []string) error {
 }
 
 // workflowWatch prints each change to a run until it finishes.
-func (a *cli) workflowWatch(ctx context.Context, id string) error {
+func (a *cli) workflowWatchCmd(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("workflow watch", flag.ExitOnError)
+	logs := fs.Bool("logs", false, "also print what the steps write, as they write it")
+	_ = fs.Parse(args)
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: conductorctl workflow watch [-logs] WORKFLOW_ID")
+	}
+	return a.workflowWatch(ctx, fs.Arg(0), *logs)
+}
+
+// workflowWatch follows a run until it ends, printing a line per change and,
+// with logs, its tasks' output.
+func (a *cli) workflowWatch(ctx context.Context, id string, logs bool) error {
 	last := ""
-	for {
-		wf, err := a.c.GetWorkflow(ctx, id)
-		if err != nil {
+	out := lineWriter{w: os.Stdout}
+	wf, err := a.c.WatchWorkflow(ctx, id, client.WatchOptions{
+		Run: func(wf *client.Workflow) {
+			if snap := workflowSnapshot(wf); a.output == "text" && snap != last {
+				out.endLine()
+				fmt.Printf("[%s] %s\n", time.Now().Format(time.TimeOnly), snap)
+				last = snap
+			}
+		},
+		Output: watchLogs(logs && a.output == "text", &out),
+	})
+	if err != nil {
+		return err
+	}
+	out.endLine()
+	if a.output == "json" {
+		if err := printJSON(wf); err != nil {
 			return err
 		}
-		if a.output == "json" {
-			if wf.Done() {
-				return printJSON(wf)
-			}
-		} else if snap := workflowSnapshot(wf); snap != last {
-			fmt.Printf("[%s] %s\n", time.Now().Format(time.TimeOnly), snap)
-			last = snap
+	} else {
+		fmt.Println()
+		_ = a.printWorkflow(wf, nil)
+	}
+	if wf.Status != "COMPLETED" {
+		return fmt.Errorf("workflow %s", strings.ToLower(wf.Status))
+	}
+	return nil
+}
+
+func watchLogs(on bool, out *lineWriter) func(client.TaskOutput) {
+	if !on {
+		return nil
+	}
+	return func(o client.TaskOutput) {
+		who := o.Step
+		if o.Item != nil {
+			who += fmt.Sprintf("[%d]", *o.Item)
 		}
-		if wf.Done() {
-			if a.output == "text" {
-				fmt.Println()
-				_ = a.printWorkflow(wf, nil)
-			}
-			if wf.Status != "COMPLETED" {
-				return fmt.Errorf("workflow %s", strings.ToLower(wf.Status))
-			}
-			return nil
+		switch {
+		case o.Undo:
+			who += " (undo)"
+		case o.Role == "llm":
+			who += fmt.Sprintf(" (turn %d)", o.Turn)
+		case o.Role != "":
+			who += fmt.Sprintf(" (turn %d, tool)", o.Turn)
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(500 * time.Millisecond):
+		if o.Attempt > 1 {
+			who += fmt.Sprintf(" (attempt %d)", o.Attempt)
 		}
+		out.write(who, o.Text)
+	}
+}
+
+// lineWriter prints the output of several tasks at once, each line after the
+// name of who wrote it. A line grows as long as nobody else has a word.
+type lineWriter struct {
+	w    io.Writer
+	open string // whose unfinished line is the last one, if any
+}
+
+func (l *lineWriter) write(who, text string) {
+	for _, part := range strings.SplitAfter(text, "\n") {
+		if part == "" {
+			continue
+		}
+		if l.open != who {
+			l.endLine()
+			fmt.Fprintf(l.w, "  %s | ", who)
+		}
+		fmt.Fprint(l.w, part)
+		l.open = who
+		if strings.HasSuffix(part, "\n") {
+			l.open = ""
+		}
+	}
+}
+
+func (l *lineWriter) endLine() {
+	if l.open != "" {
+		fmt.Fprintln(l.w)
+		l.open = ""
 	}
 }
 

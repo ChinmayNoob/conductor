@@ -204,6 +204,26 @@
         ],
         "type": "object"
       },
+      "AgentState": {
+        "properties": {
+          "phase": {
+            "description": "think (a model call) or act (tool calls).",
+            "type": "string"
+          },
+          "tool_calls": {
+            "type": "integer"
+          },
+          "turn": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "turn",
+          "phase",
+          "tool_calls"
+        ],
+        "type": "object"
+      },
       "AgentTool": {
         "properties": {
           "description": {
@@ -1482,6 +1502,14 @@
       },
       "StepState": {
         "properties": {
+          "agent": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AgentState"
+              }
+            ],
+            "description": "For an agent step: how far its agent is."
+          },
           "agent_run_id": {
             "format": "uuid",
             "type": "string"
@@ -7242,6 +7270,101 @@
           }
         },
         "summary": "Cancel a run and undo its completed steps",
+        "tags": [
+          "Workflow runs"
+        ]
+      }
+    },
+    "/v1/workflows/{id}/events": {
+      "get": {
+        "description": "Server-sent events, until the run ends. `run` carries the run as `GET /v1/workflows/{id}` returns it, at the start and after every change. `output` carries what one of its tasks wrote since the last one: a command's output, or a language model's answer word by word. The stream may close earlier; connect again to go on.",
+        "operationId": "watchWorkflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Whether to send `output` events.",
+            "in": "query",
+            "name": "output",
+            "schema": {
+              "default": true,
+              "type": "boolean"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ActInNamespace"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Follow a run live",
         "tags": [
           "Workflow runs"
         ]

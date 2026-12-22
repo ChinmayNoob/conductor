@@ -35,6 +35,7 @@ type Server struct {
 	log             *slog.Logger
 	assistant       *ai.Assistant
 	version         string
+	closing         chan struct{} // closed when the API shuts down
 
 	openAPIOnce sync.Once // builds openAPI
 	openAPI     []byte
@@ -46,7 +47,35 @@ func NewServer(database *db.DB, coordinator grpcapi.CoordinatorServiceClient, ma
 		coordinator:     coordinator,
 		maxRequestBytes: maxRequestBytes,
 		log:             slog.Default(),
+		closing:         make(chan struct{}),
 	}
+}
+
+// CloseStreams ends the responses that follow something, which would
+// otherwise hold up a shutdown. Their readers connect again, to another
+// replica. Call it once.
+func (s *Server) CloseStreams() { close(s.closing) }
+
+// streaming prepares to answer with a stream. The context it returns also
+// ends when the API shuts down.
+func (s *Server) streaming(w http.ResponseWriter, r *http.Request, media string) (context.Context, context.CancelFunc) {
+	if rec, ok := w.(*statusRecorder); ok {
+		rec.streamed = true
+	}
+	w.Header().Set("Content-Type", media)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Accel-Buffering", "no") // nginx would hold it back
+	w.WriteHeader(http.StatusOK)
+	ctx, cancel := context.WithCancel(r.Context())
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-s.closing:
+			cancel()
+		}
+	}()
+	return ctx, cancel
 }
 
 // SetVersion sets the version the server reports to MCP clients.
@@ -97,6 +126,7 @@ func (s *Server) routes() []route {
 		{"POST /v1/workflows", anyKey, s.handleCreateWorkflow},
 		{"GET /v1/workflows", anyKey, s.handleListWorkflows},
 		{"GET /v1/workflows/{id}", anyKey, s.handleGetWorkflow},
+		{"GET /v1/workflows/{id}/events", anyKey, s.handleWorkflowEvents},
 		{"GET /v1/workflows/{id}/steps/{step}/items", anyKey, s.handleListItems},
 		{"POST /v1/workflows/{id}/cancel", anyKey, s.handleCancelWorkflow},
 		{"POST /v1/workflows/{id}/steps/{step}/approve", anyKey, s.handleDecideStep(true)},
@@ -306,7 +336,8 @@ func cors(next http.Handler) http.Handler {
 
 type statusRecorder struct {
 	http.ResponseWriter
-	code int
+	code     int
+	streamed bool // open for as long as the reader wants
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
@@ -330,7 +361,9 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 			route = "unmatched"
 		}
 		metrics.HTTPRequests.WithLabelValues(route, strconv.Itoa(rec.code)).Inc()
-		metrics.HTTPDuration.WithLabelValues(route).Observe(time.Since(start).Seconds())
+		if !rec.streamed {
+			metrics.HTTPDuration.WithLabelValues(route).Observe(time.Since(start).Seconds())
+		}
 
 		level := slog.LevelInfo
 		if r.Method == http.MethodGet && rec.code < 500 {

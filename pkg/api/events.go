@@ -1,0 +1,274 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/ChinmayNoob/conductor/pkg/db"
+	"github.com/ChinmayNoob/conductor/pkg/grpcapi"
+	"github.com/google/uuid"
+)
+
+const (
+	// How often a watched run is checked for changes, and how often once
+	// nothing has happened for a while, e.g. while it waits for approval.
+	watchPoll     = 300 * time.Millisecond
+	watchPollIdle = time.Second
+	watchIdle     = 10 * time.Second
+
+	watchPing = 15 * time.Second // so proxies don't take a quiet stream for dead
+	// A stream is closed after this long: its reader connects again, and so
+	// shows that its key is still good.
+	watchMax = 15 * time.Minute
+
+	// A run's output is sent for this many tasks at once. A step may have a
+	// thousand items, and every one is a call to a worker.
+	watchTasks = 20
+	// The most of an ended task's output to send, from its end.
+	watchRest = 64 << 10
+)
+
+// outputJSON is what a task wrote since the last such event.
+type outputJSON struct {
+	Step       string    `json:"step"`
+	Item       *int      `json:"item,omitempty"` // of a step with for_each
+	Undo       bool      `json:"undo,omitempty"` // the step's compensation
+	TaskID     uuid.UUID `json:"task_id"`
+	Attempt    int       `json:"attempt"`
+	Turn       int       `json:"turn,omitempty"` // an agent's call: its turn,
+	Role       string    `json:"role,omitempty"` // llm, tool or list,
+	ToolCallID string    `json:"tool_call_id,omitempty"`
+	Offset     int64     `json:"offset"` // where in the attempt's output the text starts
+	Text       string    `json:"text"`
+}
+
+// handleWorkflowEvents follows a run: its state whenever that changes, and
+// the output of its tasks while they run, as server-sent events:
+//
+//	curl -N -H "Authorization: Bearer $KEY" "$API/v1/workflows/$ID/events"
+//
+// The run is polled rather than announced: only watched runs cost anything,
+// and each a fraction of a millisecond per check.
+func (s *Server) handleWorkflowEvents(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid workflow ID")
+		return
+	}
+	run, err := s.loadWorkflow(r.Context(), namespace(r), id)
+	if err != nil {
+		s.internalError(w, "Failed to get workflow", err)
+		return
+	}
+	if run == nil {
+		writeError(w, http.StatusNotFound, "workflow not found")
+		return
+	}
+
+	ctx, cancel := s.streaming(w, r, "text/event-stream")
+	defer cancel()
+	ctx, cancelMax := context.WithTimeout(ctx, watchMax)
+	defer cancelMax()
+	flush := http.NewResponseController(w).Flush
+	send := func(event string, v any) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			s.log.Error("Failed to encode an event", "error", err)
+			return
+		}
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
+	}
+
+	var tail *tailer
+	if q := r.URL.Query().Get("output"); q != "false" && q != "0" {
+		tail = &tailer{s: s, run: id, reading: map[uuid.UUID]*reading{}, seen: map[uuid.UUID]int{}}
+	}
+	// The state just read is sent as it is; the first token is from after
+	// it, so the first check may send it once more, and misses nothing.
+	send("run", run)
+	last, lastSent, lastChange := "", time.Now(), time.Now()
+	for {
+		_ = flush()
+		if run.Status == db.WorkflowCompleted || run.Status == db.WorkflowFailed || run.Status == db.WorkflowCancelled {
+			return
+		}
+		wait := watchPoll
+		if time.Since(lastChange) > watchIdle {
+			wait = watchPollIdle
+		}
+		if last != "" && !sleepCtx(ctx, wait) {
+			return
+		}
+
+		token, now, err := s.db.WatchToken(ctx, id)
+		if err != nil || token == "" {
+			return // the reader connects again, or learns that the run is gone
+		}
+		changed := token != last
+		// Output goes first: a step's last words, then its end.
+		wrote := 0
+		if tail != nil {
+			wrote = tail.read(ctx, now, changed, func(o outputJSON) { send("output", o) })
+		}
+		if changed {
+			if run, err = s.loadWorkflow(ctx, run.Namespace, id); err != nil || run == nil {
+				return
+			}
+			send("run", run)
+			last = token
+		}
+		switch {
+		case changed || wrote > 0:
+			lastSent, lastChange = time.Now(), time.Now()
+		case time.Since(lastSent) > watchPing:
+			_, _ = io.WriteString(w, ": still here\n\n")
+			lastSent = time.Now()
+		}
+	}
+}
+
+// tailer collects the output of a run's tasks.
+type tailer struct {
+	s       *Server
+	run     uuid.UUID
+	since   time.Time              // tasks that ended before are old news
+	reading map[uuid.UUID]*reading // on a worker, or were at the last look
+	seen    map[uuid.UUID]int      // the last attempt whose output was sent to its end
+}
+
+type reading struct {
+	db.RunTask
+	offset int64
+}
+
+// read sends what the tasks wrote since the last time, and returns to how
+// many it applied. changed is whether the run's state did.
+func (t *tailer) read(ctx context.Context, now time.Time, changed bool, send func(outputJSON)) int {
+	first := t.since.IsZero()
+	if first {
+		t.since = now
+	}
+	running := map[uuid.UUID]bool{}
+	var ended []db.RunTask
+	if changed {
+		// Look back a little: a task's end is dated when its transaction
+		// began, which is before others can see it.
+		tasks, err := t.s.db.RunTasks(ctx, t.run, t.since.Add(-5*time.Second), watchTasks)
+		if err != nil {
+			return 0
+		}
+		t.since = now
+		for _, task := range tasks {
+			switch had := t.reading[task.ID]; {
+			case !task.Running && first:
+				t.seen[task.ID] = task.Attempt
+			case !task.Running:
+				ended = append(ended, task)
+			case had != nil && had.Attempt == task.Attempt:
+				running[task.ID] = true
+			case had == nil && len(t.reading) >= watchTasks:
+				// Enough at once: it may get a turn when another ends.
+			default:
+				t.reading[task.ID] = &reading{RunTask: task}
+				running[task.ID] = true
+			}
+		}
+	} else {
+		for id := range t.reading {
+			running[id] = true
+		}
+	}
+
+	wrote := 0
+	emit := func(r *reading, text string) {
+		if text == "" {
+			return
+		}
+		wrote++
+		send(outputJSON{Step: r.Step, Item: r.Item, Undo: r.Undo, TaskID: r.ID, Attempt: r.Attempt, Turn: r.AgentTurn,
+			Role: r.AgentRole, ToolCallID: r.ToolCallID, Offset: r.offset, Text: text})
+	}
+	// What a task still had to say when it ended is stored with it.
+	finish := func(r *reading) {
+		if t.seen[r.ID] >= r.Attempt {
+			return
+		}
+		task, err := t.s.db.GetTask(ctx, r.ID)
+		if err != nil || task == nil || task.PickedAt != nil && !task.Status.Terminal() {
+			return
+		}
+		if task.Attempt == r.Attempt {
+			text := rest(task.Output, r.offset)
+			if cut := len(text) - watchRest; cut > 0 {
+				text = "[…]\n" + text[runeStart(text, cut):]
+			}
+			emit(r, text)
+		}
+		t.seen[r.ID] = r.Attempt
+	}
+
+	t.readRunning(ctx, running, emit)
+	for id, r := range t.reading {
+		if !running[id] {
+			finish(r)
+			delete(t.reading, id)
+		}
+	}
+	for _, task := range ended {
+		finish(&reading{RunTask: task}) // over before it was noticed
+	}
+	return wrote
+}
+
+// readRunning asks the workers for the new output of running tasks.
+func (t *tailer) readRunning(ctx context.Context, running map[uuid.UUID]bool, emit func(*reading, string)) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for id := range running {
+		r := t.reading[id]
+		wg.Go(func() {
+			resp, err := t.s.coordinator.GetTaskOutput(ctx, &grpcapi.TaskOutputRequest{
+				TaskId: r.ID.String(), Attempt: int32(r.Attempt), Offset: r.offset,
+			})
+			if err != nil || !resp.Running {
+				return
+			}
+			// A character may still be half written: leave it for next time.
+			whole := wholeRunes(resp.Data)
+			mu.Lock()
+			defer mu.Unlock()
+			emit(r, string(whole))
+			r.offset = resp.NextOffset - int64(len(resp.Data)-len(whole))
+		})
+	}
+	wg.Wait()
+}
+
+// wholeRunes returns b without a character cut off at its end.
+func wholeRunes(b []byte) []byte {
+	for i := 1; i < utf8.UTFMax && i <= len(b); i++ {
+		if c := b[len(b)-i]; utf8.RuneStart(c) {
+			if !utf8.FullRune(b[len(b)-i:]) {
+				return b[:len(b)-i]
+			}
+			break
+		}
+	}
+	return b
+}
+
+// runeStart returns the first position from i on where a character starts.
+func runeStart(s string, i int) int {
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return i
+}

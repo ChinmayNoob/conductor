@@ -48,6 +48,9 @@ type Request struct {
 	SchemaName  string
 	MaxTokens   int      // 0 = provider default
 	Temperature *float64 // nil = provider default
+	// OnText, if set, gets the answer's text piece by piece as the model
+	// writes it. The Response still has all of it.
+	OnText func(string)
 }
 
 // Usage counts tokens.

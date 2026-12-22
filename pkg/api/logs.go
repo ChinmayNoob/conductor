@@ -86,12 +86,9 @@ func (s *Server) handleTaskLogs(w http.ResponseWriter, r *http.Request) {
 	offset, _ := strconv.ParseInt(q.Get("offset"), 10, 64)
 	offset = max(offset, 0)
 
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
+	ctx, cancel := s.streaming(w, r, "text/plain; charset=utf-8")
+	defer cancel()
 	rc := http.NewResponseController(w)
-	ctx := r.Context()
 
 	attempt := t.Attempt
 	ended := false // the current attempt's final output has been written

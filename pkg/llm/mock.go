@@ -23,6 +23,7 @@ import (
 //	  - fail: an HTTP status to return (429, 500, 400) fail_times times
 //	    (default 1) for this directive, with retry_after seconds on 429.
 //	  - slow_ms: wait this long before answering.
+//	  - word_ms: when streaming, wait this long before each word.
 //
 // Without a directive it echoes the last user message, or, when a JSON
 // schema is requested, fills the schema's properties with placeholders.
@@ -40,6 +41,7 @@ type mockDirective struct {
 	FailTimes  int          `json:"fail_times"`
 	RetryAfter float64      `json:"retry_after"`
 	SlowMS     int          `json:"slow_ms"`
+	WordMS     int          `json:"word_ms"`
 }
 
 type mockCall struct {
@@ -88,6 +90,7 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Model          string      `json:"model"`
 		Messages       []oaMessage `json:"messages"`
+		Stream         bool        `json:"stream"`
 		ResponseFormat *struct {
 			JSONSchema struct {
 				Schema json.RawMessage `json:"schema"`
@@ -182,16 +185,62 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		msg.Content = ptr("Mock reply: " + strings.TrimSpace(reply))
 	}
 
+	usage := map[string]int{
+		"prompt_tokens":     promptChars/4 + 8,
+		"completion_tokens": len(derefStr(msg.Content))/4 + 4*len(msg.ToolCalls) + 2,
+	}
+	if req.Stream {
+		mockStream(w, r, model, msg, finish, usage, time.Duration(d.WordMS)*time.Millisecond)
+		return
+	}
 	out := map[string]any{
 		"id": "chatcmpl-mock", "object": "chat.completion", "model": model,
 		"choices": []any{map[string]any{"index": 0, "message": msg, "finish_reason": finish}},
-		"usage": map[string]int{
-			"prompt_tokens":     promptChars/4 + 8,
-			"completion_tokens": len(derefStr(msg.Content))/4 + 4*len(msg.ToolCalls) + 2,
-		},
+		"usage":   usage,
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(out)
+}
+
+// mockStream sends an answer as a stream of chunks: a word at a time, tool
+// calls with their arguments cut in two, and the usage last.
+func mockStream(w http.ResponseWriter, r *http.Request, model string, msg oaMessage, finish string, usage map[string]int, wordTime time.Duration) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	flush := http.NewResponseController(w).Flush
+	send := func(choices []any, usage any) {
+		b, _ := json.Marshal(map[string]any{"id": "chatcmpl-mock", "object": "chat.completion.chunk", "model": model,
+			"choices": choices, "usage": usage})
+		fmt.Fprintf(w, "data: %s\n\n", b)
+		_ = flush()
+	}
+	delta := func(d map[string]any, finish any) {
+		send([]any{map[string]any{"index": 0, "delta": d, "finish_reason": finish}}, nil)
+	}
+	delta(map[string]any{"role": "assistant", "content": ""}, nil)
+	for _, word := range strings.SplitAfter(derefStr(msg.Content), " ") {
+		if word == "" {
+			continue
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(wordTime):
+		}
+		delta(map[string]any{"content": word}, nil)
+	}
+	for i, tc := range msg.ToolCalls {
+		args := tc.Function.Arguments
+		half := len(args) / 2
+		call := func(fields map[string]any) {
+			fields["index"] = i
+			delta(map[string]any{"tool_calls": []any{fields}}, nil)
+		}
+		call(map[string]any{"id": tc.ID, "type": "function", "function": map[string]any{"name": tc.Function.Name, "arguments": args[:half]}})
+		call(map[string]any{"function": map[string]any{"arguments": args[half:]}})
+	}
+	delta(map[string]any{}, finish)
+	send([]any{}, usage)
+	fmt.Fprint(w, "data: [DONE]\n\n")
 }
 
 // fillSchema builds a value matching a JSON Schema with placeholder values.

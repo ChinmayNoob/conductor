@@ -136,6 +136,7 @@ func RunAPI(ctx context.Context, cfg *config.Config) error {
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	httpServer.RegisterOnShutdown(srv.CloseStreams)
 
 	slog.Info("API listening", "addr", cfg.APIListen)
 	err = serveUntilDone(ctx, func() error {

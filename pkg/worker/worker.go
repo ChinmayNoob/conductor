@@ -244,11 +244,12 @@ type heldTask struct {
 type runningTask struct {
 	cancel  context.CancelCauseFunc
 	attempt int32
-	out     *cappedBuffer // shell output, readable while it runs
+	out     *cappedBuffer // readable while it runs
 }
 
-// GetTaskOutput returns a running task's output so far. Only shell tasks
-// produce output while running; the others report it when they finish.
+// GetTaskOutput returns a running task's output so far. Shell and
+// Kubernetes tasks produce output while running, and language models answer
+// word by word; the others report their output when they finish.
 func (s *Server) GetTaskOutput(_ context.Context, req *grpcapi.TaskOutputRequest) (*grpcapi.TaskOutputResponse, error) {
 	s.mu.Lock()
 	rt, ok := s.running[req.TaskId]
@@ -320,7 +321,7 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 	case "k8s":
 		res.output, res.outputs, err = s.kube.run(ctx, task.TaskId, task.Attempt, task.SpecJson, env, timeout, s.outputOf(task.TaskId))
 	case "llm":
-		res, err = s.runLLM(ctx, task.SpecJson, timeout)
+		res, err = s.runLLM(ctx, task.SpecJson, timeout, s.outputOf(task.TaskId))
 	case "mcp":
 		res, err = s.runMCP(ctx, task.TaskId, task.SpecJson, taskEnv(s.env, env), timeout)
 	default:

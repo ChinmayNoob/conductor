@@ -139,6 +139,8 @@ class FakeServer:
             for number in body["waiting"]:
                 step = self.steps[number]
                 if step["kind"] == "run":
+                    if "wake_seconds" not in body:
+                        self._queued = False  # it ends in a turn only, and none will come
                     step["retry_in_seconds"] = 0
                 else:
                     step["status"], step["result"], step["error"] = self.script(step)

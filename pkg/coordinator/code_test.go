@@ -277,6 +277,25 @@ func TestCodeWritesCanBeRepeated(t *testing.T) {
 	}
 }
 
+// Nobody would ever start the turn that the step needs.
+func TestWaitingForAStepThatNeedsATurn(t *testing.T) {
+	t.Parallel()
+	s := newCodeLeader(t)
+	run := startRun(t, s, order)
+	p := newProcess(t, s, "a")
+	p.mustPoll()
+	_, err := s.db.StartCodeStep(t.Context(), p.holds(), codeStep(0, "reserve"))
+	check(t, err)
+	req := &grpcapi.EndCodeTurnRequest{TaskId: p.turn.TaskId, Attempt: p.turn.Attempt, Outcome: "waiting", Waiting: []int32{0}}
+	if _, err := s.EndCodeTurn(t.Context(), req); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("the run waits forever: %v", err)
+	}
+	wantRun(t, s, run, db.WorkflowRunning)
+	req.WakeSeconds = 0.01
+	_, err = s.EndCodeTurn(t.Context(), req) // the turn is still held
+	check(t, err)
+}
+
 func TestCodeThatChangedIsNoticed(t *testing.T) {
 	t.Parallel()
 	s := newCodeLeader(t)

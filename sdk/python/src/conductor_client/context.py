@@ -695,7 +695,7 @@ class Context:
             try:
                 result = _call(call.function, call.args, call.kwargs, step, call.timeout)
                 body = self._encode(result)
-            except Exception as e:
+            except BaseException as e:  # sys.exit() too: the step isn't the process
                 failures += 1
                 error = _describe(e)
                 if failures > call.retries or isinstance(e, PermanentError):
@@ -809,7 +809,7 @@ class Context:
             )
             try:
                 _call(undo.function, (undo.result,), {}, step, undo.timeout)
-            except Exception as e:
+            except BaseException as e:
                 failures += 1
                 error = _describe(e)
                 if failures > undo.retries or isinstance(e, PermanentError):

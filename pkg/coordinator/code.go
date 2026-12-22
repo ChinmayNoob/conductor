@@ -434,6 +434,11 @@ func (s *Server) EndCodeTurn(ctx context.Context, req *grpcapi.EndCodeTurnReques
 			resp.Cancelled = true // it may have work to undo
 			return nil
 		}
+		if req.Outcome == turnWaiting && req.WakeSeconds <= 0 {
+			if err := canEndAlone(ctx, tx, wf.ID, req.Waiting); err != nil {
+				return err
+			}
+		}
 		// The turn before the run: the history shows them in this order.
 		if _, err := tx.MarkTaskCompleted(ctx, turn.TaskID, turn.Attempt, 0, req.Outcome, nil); err != nil {
 			return err
@@ -500,6 +505,21 @@ func (s *Server) EndCodeTurn(ctx context.Context, req *grpcapi.EndCodeTurnReques
 	}
 	s.wakeCodeOf(d.workerID)
 	return resp, nil
+}
+
+// canEndAlone refuses to wait for a step that only a process can end, unless
+// it is said when the next turn is to start. No turn would ever come.
+func canEndAlone(ctx context.Context, tx *db.DB, id uuid.UUID, waiting []int32) error {
+	steps, err := tx.CodeStepStates(ctx, id)
+	if err != nil {
+		return err
+	}
+	for _, st := range steps {
+		if st.Kind == workflow.CodeRun && st.Status == workflow.StepRunning && slices.Contains(waiting, int32(st.Number)) {
+			return status.Errorf(codes.InvalidArgument, "step %s ends in a turn only: say when the next one is to start (wake_seconds)", st.Name)
+		}
+	}
+	return nil
 }
 
 // finishCode ends a run of code. Steps that still go on are cut off, and the

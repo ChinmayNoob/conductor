@@ -130,6 +130,41 @@ def test_retries(app: App, server: FakeServer) -> None:
     assert server.steps[0]["attempt"] == 3
 
 
+@pytest.mark.parametrize("how", [SystemExit, KeyboardInterrupt, asyncio.CancelledError])
+@pytest.mark.parametrize("started", [False, True])
+def test_a_step_that_wants_to_leave_has_failed(
+    app: App, server: FakeServer, how: type[BaseException], started: bool
+) -> None:
+    """Such exceptions pass by every "except Exception". A step that ends with
+    one must not look as if it was still under way."""
+
+    def leave() -> None:
+        raise how("bye")
+
+    def wf(ctx: Context) -> None:
+        if started:
+            ctx.start(leave, retries=1, retry_delay=0.01).result()
+        ctx.run(leave, retries=1, retry_delay=0.01)
+
+    quick(app, wf)
+    run = server.execute(app, "wf")
+    assert run["error"] == f"StepFailed: step leave failed: {how.__name__}: bye"
+    assert server.steps[0]["failures"] == 2
+
+
+def test_undoing_goes_on_when_an_undo_wants_to_leave(app: App, server: FakeServer) -> None:
+    def leave(_: Any) -> None:
+        raise SystemExit("bye")
+
+    def wf(ctx: Context) -> None:
+        ctx.run(lambda: None, name="hotel", undo=leave, retries=0)
+        raise ValueError("no")
+
+    quick(app, wf)
+    assert server.execute(app, "wf")["error"] == "ValueError: no"
+    assert server.names() == ["hotel COMPENSATION_FAILED"]
+
+
 def test_long_retry_delays_need_no_process(app: App, server: FakeServer) -> None:
     calls = Calls()
     quick(app, lambda ctx: ctx.run(calls.step("flaky", "ok", failures=1), retry_delay="1h"))

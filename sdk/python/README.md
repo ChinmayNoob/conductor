@@ -78,7 +78,7 @@ Start a run with `client.runs.start("order", {"order_id": "1007"})`, `conductorc
 | `ctx.task(command, ...)`, `ctx.start_task(...)` | A task on a Conductor worker, with the settings of `client.tasks.submit` |
 
 - A step whose process dies in the middle is called again. `current_step().idempotency_key` is the same then; pass it on.
-- `StepFailed` is raised in the function when a step's retries are used up. Raise `PermanentError` in a step to have none.
+- `StepFailed` is raised in the function when a step's retries are used up. Raise `PermanentError` in a step to have none. A step that calls `sys.exit()` has failed too; the process goes on.
 - Results must be JSON, at most 256 KiB each. Tuples come back as lists. They can be read by whoever can read the run, and so can the arguments, in short form: no secrets.
 - When you change which steps there are, or their order, register the function under a new `version=2` and keep the old one as `version=1` until its runs are done. A mismatch fails the run with a message that names the step.
 - An ordinary step that times out goes on in its thread, since Python can't stop it. Async steps are cancelled.

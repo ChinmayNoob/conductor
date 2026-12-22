@@ -1,6 +1,6 @@
     <h2 id="ha">High availability</h2>
     <ul>
-      <li><strong>Coordinators:</strong> run at least two, on different machines. One leads through a Postgres advisory lock; standbys take over within about a second of the leader's death (0.5 to 1.6 s in the end-to-end suite, on Compose and Kubernetes). Nothing in flight is lost: workers keep running their tasks and report to the new leader.</li>
+      <li><strong>Coordinators:</strong> run at least two, on different machines. One leads through a Postgres advisory lock; standbys take over within about a second of the leader's death (0.5 to 1.6 s in the end-to-end suite, on Compose and Kubernetes), or about 15 seconds if its machine vanishes from the network (needs Postgres 14). Nothing in flight is lost: workers keep running their tasks and report to the new leader.</li>
       <li><strong>API:</strong> stateless; run two or more behind a load balancer. On Kubernetes it delays shutdown until endpoints stop routing to it.</li>
       <li><strong>Workers:</strong> run enough to survive losing one; tasks of a dead worker are retried elsewhere after 30 seconds without heartbeats.</li>
       <li><strong>Postgres</strong> is the one component everything depends on. Make it highly available the way you do for other Postgres databases: CloudNativePG, a managed service with a standby, or Patroni. A Postgres restart is survived (the chaos suite restarts it under load), but nothing is dispatched while it is down.</li>

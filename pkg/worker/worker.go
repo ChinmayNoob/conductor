@@ -33,9 +33,9 @@ var (
 
 const (
 	heartbeatInterval = 10 * time.Second
-	// How long a worker keeps trying to report a result, e.g. while a new
-	// coordinator is being elected.
-	reportTimeout = 30 * time.Second
+	// How long a worker keeps trying to report a result while no coordinator
+	// can take it. Giving up means running the task again.
+	reportTimeout = time.Hour
 )
 
 // Label keys a worker sets automatically to advertise the task types it can
@@ -354,8 +354,8 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 func (s *Server) report(ctx context.Context, req *grpcapi.UpdateTaskStatusRequest) {
 	taskID, status := req.TaskId, req.Status
 	// Results must be reported even if the task was cancelled or the worker
-	// is shutting down, so keep only ctx's trace. Allow long enough to ride
-	// out a coordinator failover.
+	// is shutting down, so keep only ctx's trace. The call retries through
+	// failovers and database outages; Drain bounds it during a shutdown.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportTimeout)
 	defer cancel()
 

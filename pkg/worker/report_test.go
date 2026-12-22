@@ -97,6 +97,28 @@ func TestHeartbeatsListTasksUntilReported(t *testing.T) {
 	}
 }
 
+// A result outlives an outage, however long; only a coordinator's refusal or
+// reportTimeout makes the worker give up on it.
+func TestResultSurvivesALongOutage(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes 35 seconds")
+	}
+	t.Parallel()
+	sink := &reportSink{}
+	sink.down.Store(true)
+	runHTTPTask(t, sink, 0, "ok")
+	time.Sleep(33 * time.Second)
+	sink.down.Store(false)
+	select {
+	case r := <-sink.reports:
+		if r.Status != grpcapi.TaskStatus_COMPLETE {
+			t.Fatalf("reported %v", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the result was dropped")
+	}
+}
+
 func TestAnyOutputIsReported(t *testing.T) {
 	for name, c := range map[string]struct {
 		body string

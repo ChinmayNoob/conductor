@@ -62,7 +62,7 @@ sequenceDiagram
     </ol>
 
     <h2 id="leadership">Leader election</h2>
-    <p>Run two or more coordinators. Each campaigns once a second for a Postgres advisory lock with <code>pg_try_advisory_lock</code>; the one holding it is the leader. Advisory locks belong to a database session, so when the leader dies, its connection closes, the lock is released, and a standby acquires it within about a second.</p>
+    <p>Run two or more coordinators. Each campaigns once a second for a Postgres advisory lock with <code>pg_try_advisory_lock</code>; the one holding it is the leader. Advisory locks belong to a database session, so when the leader dies, its connection closes, the lock is released, and a standby acquires it within about a second. If the leader's whole machine vanishes, the connection doesn't close; Postgres 14 and later then end the silent session after 15 seconds.</p>
     <ul>
       <li><strong>Takeover.</strong> The new leader bumps the <strong>epoch</strong> in the <code>coordinator_leader</code> row, then rebuilds its view from Postgres: workers from the <code>workers</code> table, in-flight tasks from the <code>tasks</code> table. Work in flight keeps running on workers and reports to the new leader.</li>
       <li><strong>Finding the leader.</strong> Standbys answer every call with a "not the leader" error naming the leader's address. The client library (used by the API and workers) follows the redirect, and while an election is in progress it cycles through the configured coordinator addresses until one answers as leader.</li>
@@ -85,9 +85,10 @@ sequenceDiagram
       <thead><tr><th>Failure</th><th>Detection</th><th>Recovery</th></tr></thead>
       <tbody>
         <tr><td>A worker dies</td><td>No heartbeat for 30 s (workers send one every 10 s)</td><td>Its tasks fail as "task lost" and go through the normal retry or compensation path</td></tr>
+        <tr><td>A worker restarts under the same name and address</td><td>Its heartbeats no longer list the tasks it had</td><td>They are retried within about 10 s</td></tr>
         <tr><td>A task never reports</td><td>Running past its timeout plus a 30 s grace</td><td>Failed as lost, then retried</td></tr>
-        <tr><td>The leader dies</td><td>Its advisory lock is released with its session</td><td>A standby takes over in about a second; nothing in flight is lost</td></tr>
-        <tr><td>Postgres restarts or the connection drops</td><td>Failed statements; the leader loses its lock</td><td>Coordinators reconnect and re-elect; workers keep results until a coordinator accepts them (up to 30 s per report)</td></tr>
+        <tr><td>The leader dies</td><td>Its advisory lock is released with its session</td><td>A standby takes over in about a second (about 15 if the machine vanished); it learns from the workers' heartbeats what is running, so nothing in flight is lost</td></tr>
+        <tr><td>Postgres restarts or the connection drops</td><td>Failed statements; the leader loses its lock</td><td>Coordinators reconnect and re-elect; workers keep results until a coordinator accepts them (for up to an hour)</td></tr>
         <tr><td>A worker is stopped (deploy, scale-down)</td><td>SIGTERM</td><td>It stops taking tasks, tells the coordinator it is draining, and lets running tasks finish for the shutdown timeout; tasks still running then are killed and retried elsewhere</td></tr>
         <tr><td>A worker is partitioned</td><td>Missed heartbeats</td><td>Its tasks are retried elsewhere; its late reports are fenced out</td></tr>
       </tbody>
@@ -112,7 +113,7 @@ stateDiagram-v2
     </figure>
     <ul>
       <li>A step starts once all its <code>depends_on</code> steps completed; independent branches run in parallel.</li>
-      <li>When a step fails for good (or the run is cancelled), running steps are cancelled and every completed step with a compensation is undone, in <strong>reverse dependency order</strong>. Each compensation sees its own step's outputs.</li>
+      <li>When a step fails for good (or the run is cancelled), running steps are cancelled and every completed step with a compensation (including one that finished before it could be stopped) is undone, in <strong>reverse dependency order</strong>. Each compensation sees its own step's outputs.</li>
       <li><strong>Approval</strong> and <strong>signal</strong> steps are waits, not tasks: they hold no worker while they wait for a person or a system, and a timeout decides what happens if nobody answers.</li>
       <li><strong>Agent</strong> steps are state machines over tasks: each model call and each tool call is its own task with an idempotency key, so a crash resumes from the last finished call.</li>
       <li>Because the run keeps the definition snapshot it started with, applying a new version never changes runs already in flight.</li>

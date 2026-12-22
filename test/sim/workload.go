@@ -1,0 +1,405 @@
+package sim
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/ChinmayNoob/conductor/pkg/grpcapi"
+	"github.com/ChinmayNoob/conductor/pkg/webhook"
+	"github.com/ChinmayNoob/conductor/pkg/worker"
+)
+
+// shape is how big a world is.
+type shape struct {
+	coordinators, apis int
+	slots              []int // of each worker
+}
+
+func makeShape(seed uint64) shape {
+	r := chance(seed, "shape")
+	s := shape{coordinators: 2 + r.IntN(2), apis: 1 + r.IntN(2)}
+	for range 2 + r.IntN(3) {
+		s.slots = append(s.slots, 1+r.IntN(4))
+	}
+	return s
+}
+
+func (s shape) totalSlots() int {
+	n := 0
+	for _, k := range s.slots {
+		n += k
+	}
+	return n
+}
+
+func (s shape) String() string {
+	return fmt.Sprintf("%d coordinators, %d workers with %v slots, %d API servers", s.coordinators, len(s.slots), s.slots, s.apis)
+}
+
+// --- what tasks do ---
+
+// job is what a task pretends to do, written in its command.
+type job struct {
+	Do   string `json:"do"`             // what it is, e.g. charge
+	Ms   int    `json:"ms"`             // how long it takes
+	Fail int    `json:"fail,omitempty"` // how many attempts in a hundred fail
+	Hang int    `json:"hang,omitempty"` // how many never end by themselves
+}
+
+func (j job) command() string {
+	b, _ := json.Marshal(j)
+	return string(b)
+}
+
+// execution is one attempt of a task that really ran on a worker.
+type execution struct {
+	task       string
+	attempt    int
+	where      string // the process
+	job        job
+	start, end time.Duration // end is 0 while it runs
+	outcome    string        // done, failed, stopped (killed or timed out), cut (its worker died)
+	output     string
+}
+
+// execute returns the executor of a worker: it runs jobs, and writes down
+// what really happened, whatever anyone is told about it.
+func (w *World) execute(p *process) worker.Executor {
+	return func(ctx context.Context, t *grpcapi.TaskRequest) (string, map[string]string, error) {
+		x := &execution{task: t.TaskId, attempt: int(t.Attempt), where: p.name, start: w.since()}
+		if err := json.Unmarshal([]byte(t.Data), &x.job); err != nil {
+			return "", nil, fmt.Errorf("not a job: %w", err)
+		}
+		w.mu.Lock()
+		w.runs = append(w.runs, x)
+		w.mu.Unlock()
+		end := func(outcome string) {
+			w.mu.Lock()
+			x.end, x.outcome = w.since(), outcome
+			w.mu.Unlock()
+		}
+
+		r := chance(w.seed, "job", t.TaskId, t.Attempt)
+		takes := time.Duration(x.job.Ms) * time.Millisecond
+		if r.IntN(100) < x.job.Hang {
+			takes = 24 * time.Hour
+		}
+		fails := r.IntN(100) < x.job.Fail
+		if fails {
+			takes = time.Duration(r.Int64N(int64(takes) + 1))
+		}
+		switch err := w.pause(ctx, p, takes); {
+		case errors.Is(err, errDead):
+			end("cut")
+			return "", nil, err
+		case errors.Is(err, context.DeadlineExceeded):
+			end("stopped")
+			return "", nil, errors.New("task timed out")
+		case err != nil:
+			end("stopped")
+			return "", nil, err
+		case fails:
+			end("failed")
+			return "it went wrong", nil, errors.New("exit status 1")
+		}
+		x.output = fmt.Sprintf("%s by attempt %d", x.job.Do, x.attempt)
+		end("done")
+		return x.output, map[string]string{"receipt": x.job.Do + "-" + strconv.Itoa(x.attempt)}, nil
+	}
+}
+
+// --- what users do ---
+
+// wish is something a user wants from the API, and keeps asking for until it
+// is answered. That is safe: submissions carry idempotency keys.
+type wish struct {
+	at           time.Duration
+	method, path string
+	body         map[string]any
+	key          string // idempotency key
+	cancelAfter  time.Duration
+	signalAfter  time.Duration
+
+	id        string // once accepted
+	cancelled bool   // the API said it cancelled it
+}
+
+// definition is a workflow the users run, as they wrote it.
+type definition struct {
+	name  string
+	steps []step
+}
+
+type step struct {
+	name       string
+	after      []string
+	compensate bool
+	fanOut     int    // items of a for_each
+	waitsFor   string // "signal" or "approval": then it has no task
+	doomed     bool
+}
+
+const narrowLimit = 2 // tasks of the queue "narrow" that may run at once
+
+// makeDefinitions writes a few workflows: a random graph of steps each, most
+// with something to undo.
+func makeDefinitions(seed uint64) []definition {
+	r := chance(seed, "definitions")
+	var defs []definition
+	for i := range 3 {
+		d := definition{name: fmt.Sprintf("saga-%d", i+1)}
+		names := []string{"validate", "reserve", "charge", "pack", "ship", "notify"}[:3+r.IntN(4)]
+		for j, name := range names {
+			s := step{name: name, compensate: r.IntN(4) > 0}
+			for _, earlier := range names[:j] {
+				if r.IntN(j+1) == 0 || (j == len(names)-1 && r.IntN(2) == 0) {
+					s.after = append(s.after, earlier)
+				}
+			}
+			switch {
+			case j > 0 && r.IntN(6) == 0:
+				s.fanOut = 2 + r.IntN(4)
+			case j > 0 && r.IntN(5) == 0:
+				s.waitsFor, s.compensate = []string{"signal", "approval"}[r.IntN(2)], false
+			}
+			d.steps = append(d.steps, s)
+		}
+		if i > 0 && r.IntN(3) > 0 { // some sagas always fail, late
+			last := &d.steps[len(d.steps)-1]
+			last.doomed, last.waitsFor = true, ""
+		}
+		defs = append(defs, d)
+	}
+	return defs
+}
+
+func (d definition) body(seed uint64) map[string]any {
+	var steps []any
+	for _, s := range d.steps {
+		r := chance(seed, "step", d.name, s.name)
+		m := map[string]any{"name": s.name}
+		if len(s.after) > 0 {
+			m["depends_on"] = s.after
+		}
+		switch s.waitsFor {
+		case "signal":
+			m["type"], m["signal"] = "signal", map[string]any{"name": "go-" + s.name}
+		case "approval": // nobody comes, so the leader has to decide in time
+			m["type"], m["approval"] = "approval", map[string]any{"message": "fine?", "timeout": fmt.Sprintf("%ds", 3+r.IntN(20)), "on_timeout": "approve"}
+		}
+		if s.waitsFor != "" {
+			steps = append(steps, m)
+			continue
+		}
+		j := job{Do: s.name, Ms: 100 + r.IntN(5000), Fail: []int{0, 10, 30}[r.IntN(3)]}
+		m["retries"], m["retry_delay"], m["timeout"] = 3, "1s", "45s"
+		if s.doomed {
+			j.Fail, m["retries"] = 100, r.IntN(2)
+		}
+		m["run"] = j.command()
+		if s.fanOut > 0 {
+			var items []any
+			for i := range s.fanOut {
+				items = append(items, fmt.Sprintf("item-%d", i))
+			}
+			m["for_each"], m["max_parallel"] = items, 1+r.IntN(s.fanOut)
+		}
+		if s.compensate {
+			m["compensate"] = job{Do: "undo " + s.name, Ms: 100 + r.IntN(2000), Fail: []int{0, 0, 20}[r.IntN(3)]}.command()
+		}
+		steps = append(steps, m)
+	}
+	return map[string]any{"name": d.name, "steps": steps}
+}
+
+func makeWishes(seed uint64, until time.Duration) []*wish {
+	r := chance(seed, "wishes")
+	when := func() time.Duration {
+		return (2*time.Second + time.Duration(r.Int64N(int64(until)))).Round(time.Microsecond)
+	}
+	var out []*wish
+	for i := range 15 + r.IntN(35) {
+		j := job{Do: "work", Ms: int(r.ExpFloat64() * 4000), Fail: []int{0, 0, 15, 50}[r.IntN(4)]}
+		if r.IntN(12) == 0 {
+			j.Hang = 60
+		}
+		body := map[string]any{
+			"command": j.command(), "max_retries": r.IntN(4), "retry_delay_seconds": 1 + r.IntN(3),
+			"timeout_seconds": 15 + r.IntN(30), "priority": 1 + r.IntN(10),
+		}
+		if r.IntN(4) == 0 {
+			body["queue"] = "narrow"
+		}
+		if r.IntN(8) == 0 {
+			body["delay_seconds"] = 1 + r.IntN(20)
+		}
+		x := &wish{at: when(), method: "POST", path: "/v1/tasks", body: body, key: fmt.Sprintf("task-%d", i)}
+		if r.IntN(10) == 0 {
+			x.cancelAfter = time.Duration(1 + r.Int64N(int64(12*time.Second)))
+		}
+		out = append(out, x)
+	}
+	for i := range 4 + r.IntN(8) {
+		x := &wish{
+			at: when(), method: "POST", path: "/v1/workflows", key: fmt.Sprintf("run-%d", i),
+			body:        map[string]any{"workflow": fmt.Sprintf("saga-%d", 1+r.IntN(3))},
+			signalAfter: time.Duration(1 + r.Int64N(int64(20*time.Second))),
+		}
+		if r.IntN(6) == 0 {
+			x.cancelAfter = time.Duration(1 + r.Int64N(int64(25*time.Second)))
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// users are everyone who calls the API.
+type users struct {
+	w    *World
+	p    *process
+	apis []*node
+	wait sync.WaitGroup
+
+	mu      sync.Mutex
+	refused []string
+}
+
+// ask sends a request until it is answered, and returns the answer.
+func (u *users) ask(method, path string, body any) (int, map[string]any) {
+	return u.askWith(method, path, body, nil)
+}
+
+func (u *users) askWith(method, path string, body any, headers http.Header) (int, map[string]any) {
+	backoff := 500 * time.Millisecond
+	for try := 0; ; try++ {
+		n := u.apis[try%len(u.apis)]
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		code, b, err := u.w.request(ctx, u.p, n, method, path, body, headers)
+		cancel()
+		if err == nil && code < 500 && code != 429 {
+			var m map[string]any
+			_ = json.Unmarshal(b, &m)
+			return code, m
+		}
+		if u.w.pause(context.Background(), u.p, backoff) != nil {
+			return 0, nil
+		}
+		backoff = min(backoff*2, 5*time.Second)
+	}
+}
+
+func (u *users) complain(format string, args ...any) {
+	u.mu.Lock()
+	u.refused = append(u.refused, fmt.Sprintf(format, args...))
+	u.mu.Unlock()
+}
+
+// grant carries out one wish and what follows from it.
+func (u *users) grant(x *wish, defs []definition) {
+	w := u.w
+	if w.pause(context.Background(), u.p, x.at-w.since()) != nil {
+		return
+	}
+	body := make(map[string]any)
+	for k, v := range x.body {
+		body[k] = v
+	}
+	body["idempotency_key"] = x.key
+	code, m := u.ask(x.method, x.path, body)
+	id, _ := m["id"].(string)
+	if code == 0 {
+		return
+	}
+	if code >= 300 || id == "" {
+		u.complain("%s %s (%s) was refused: %d %v", x.method, x.path, x.key, code, m)
+		return
+	}
+	u.mu.Lock()
+	x.id = id
+	u.mu.Unlock()
+	w.say("users", "%s accepted: %s", x.key, id)
+
+	var after sync.WaitGroup
+	if name, _ := x.body["workflow"].(string); name != "" {
+		i := slices.IndexFunc(defs, func(d definition) bool { return d.name == name })
+		for _, s := range defs[i].steps {
+			if s.waitsFor != "signal" {
+				continue
+			}
+			after.Go(func() {
+				if w.pause(context.Background(), u.p, x.signalAfter) == nil {
+					u.ask("POST", x.path+"/"+id+"/signals/go-"+s.name, map[string]any{"by": "users"})
+				}
+			})
+		}
+	}
+	if x.cancelAfter > 0 && w.pause(context.Background(), u.p, x.cancelAfter) == nil {
+		code, _ := u.ask("POST", x.path+"/"+id+"/cancel", nil)
+		w.say("users", "asked to cancel %s: %d", id, code)
+		u.mu.Lock()
+		x.cancelled = code == 200
+		u.mu.Unlock()
+	}
+	after.Wait()
+}
+
+// --- events from other services ---
+
+const hookSecret = "a-secret-only-the-simulation-knows"
+
+// event is something another service reports to the webhook, which has to
+// start one run however often it is reported.
+type event struct {
+	n     int
+	at    time.Duration
+	again time.Duration // when it is reported once more; 0 is never
+}
+
+func makeEvents(seed uint64, until time.Duration) []event {
+	r := chance(seed, "events")
+	var out []event
+	for i := range r.IntN(12) {
+		e := event{n: i + 1, at: between(r, 2*time.Second, until)}
+		if r.IntN(2) == 0 {
+			e.again = time.Duration(1 + r.Int64N(int64(15*time.Second)))
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// report delivers an event until the API has taken it.
+func (u *users) report(e event) {
+	pause := e.at - u.w.since()
+	for i := range 2 {
+		if u.w.pause(context.Background(), u.p, pause) != nil {
+			return
+		}
+		body := map[string]any{"n": strconv.Itoa(e.n)}
+		b, _ := json.Marshal(body)
+		h, err := webhook.Sign(webhook.GitHub, hookSecret, fmt.Sprintf("delivery-%d", e.n), "push", b, time.Now())
+		if err != nil {
+			panic(err)
+		}
+		if code, m := u.askWith("POST", "/hooks/default/hook", body, h); code >= 300 {
+			u.complain("event %d was refused: %d %v", e.n, code, m)
+		}
+		u.w.say("users", "event %d reported (%d)", e.n, i+1)
+		if pause = e.again; pause == 0 {
+			return
+		}
+	}
+}
+
+// between returns a random duration in [a, b).
+func between(r *rand.Rand, a, b time.Duration) time.Duration {
+	return a + time.Duration(r.Int64N(int64(b-a)))
+}

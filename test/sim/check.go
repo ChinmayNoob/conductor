@@ -1,0 +1,290 @@
+package sim
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+// check compares what the database says at the end with what the users were
+// told and what the workers really did. Rules that hold at every moment are
+// triggers in the database (see simChecks); what they found is included.
+func (w *World) check(u *users, wishes []*wish, events []event, defs []definition, late bool) []Violation {
+	var out []Violation
+	broken := func(rule, subject, format string, args ...any) {
+		out = append(out, Violation{rule, subject, fmt.Sprintf(format, args...)})
+	}
+
+	for _, row := range w.query(`SELECT subject, message, to_char(at - $1::timestamptz, 'MI:SS.MS') FROM sim.violations ORDER BY id LIMIT 20`, epochStart) {
+		broken("transition", row[0], "%s (at %s)", row[1], row[2])
+	}
+	for _, r := range u.refused {
+		broken("refused", "users", "%s", r)
+	}
+
+	type task struct {
+		id, status, output, key, run string
+		attempt, retries, maxRetries int
+	}
+	tasks := make(map[string]*task)
+	byKey := make(map[string]*task)
+	for _, row := range w.query(`SELECT id::text, status::text, COALESCE(output, ''), COALESCE(idempotency_key, ''), COALESCE(workflow_id::text, ''),
+		attempt, retry_count, max_retries FROM tasks ORDER BY created_at, id`) {
+		t := &task{id: row[0], status: row[1], output: row[2], key: row[3], run: row[4]}
+		t.attempt = number(row[5])
+		t.retries = number(row[6])
+		t.maxRetries = number(row[7])
+		tasks[t.id], byKey[t.key] = t, t
+		if late && (t.status == "QUEUED" || t.status == "STARTED") {
+			broken("stuck", t.id, "still %s (attempt %d) %v after the storm", t.status, t.attempt, patience)
+		}
+	}
+	runStatus := make(map[string]string)
+	for _, row := range w.query(`SELECT id::text, status::text FROM workflows ORDER BY created_at, id`) {
+		runStatus[row[0]] = row[1]
+		if late && (row[1] == "RUNNING" || row[1] == "COMPENSATING") {
+			broken("stuck", row[0], "still %s %v after the storm", row[1], patience)
+		}
+	}
+
+	// What users were told holds.
+	for _, x := range wishes {
+		isRun := x.path == "/v1/workflows"
+		switch {
+		case x.id == "":
+			if late {
+				broken("stuck", x.key, "never accepted")
+			}
+		case isRun && runStatus[x.id] == "":
+			broken("lost", x.id, "the API accepted %s, but there is no such run", x.key)
+		case !isRun && tasks[x.id] == nil:
+			broken("lost", x.id, "the API accepted %s, but there is no such task", x.key)
+		case !isRun && x.cancelled && tasks[x.id].status != "CANCELLED":
+			broken("cancel", x.id, "the API said %s was cancelled, but it is %s", x.key, tasks[x.id].status)
+		}
+	}
+
+	// Nothing is there that nobody asked for: asking again, because the answer
+	// got lost, must not count twice.
+	wanted := make(map[string]bool)
+	for _, x := range wishes {
+		wanted[x.id] = true
+	}
+	for _, id := range sortedTasks(tasks) {
+		t := tasks[id]
+		if t.run == "" && !wanted[id] && !strings.HasPrefix(t.key, "schedule:") && !strings.HasPrefix(t.key, "probe-") {
+			broken("twice", id, "nobody was told of this task")
+		}
+	}
+	for _, row := range w.query(`SELECT id::text FROM workflows WHERE type <> 'hooked' ORDER BY id`) {
+		if !wanted[row[0]] {
+			broken("twice", row[0], "nobody was told of this run")
+		}
+	}
+
+	// What the database says about a task is what happened to it.
+	w.mu.Lock()
+	runs := slices.Clone(w.runs)
+	w.mu.Unlock()
+	byTask := make(map[string][]*execution)
+	for _, x := range runs {
+		for _, o := range byTask[x.task] {
+			if o.attempt == x.attempt {
+				broken("attempt", x.task, "attempt %d ran twice, on %s and %s", x.attempt, o.where, x.where)
+			}
+			// While the network is down a task may run again before its worker
+			// can be told to stop. Not when all is well.
+			settled := w.plan.Until + 90*time.Second
+			if x.start > settled && o.end == 0 || o.end > x.start && x.start > settled {
+				broken("overlap", x.task, "attempts %d and %d ran at the same time", o.attempt, x.attempt)
+			}
+		}
+		byTask[x.task] = append(byTask[x.task], x)
+	}
+	done := func(id string) *execution { // the attempt whose result counts
+		for _, x := range byTask[id] {
+			if x.outcome == "done" && tasks[id] != nil && x.attempt == tasks[id].attempt {
+				return x
+			}
+		}
+		return nil
+	}
+	for _, t := range sortedTasks(tasks) {
+		switch t := tasks[t]; t.status {
+		case "COMPLETED":
+			if x := done(t.id); x == nil {
+				broken("result", t.id, "completed by attempt %d, which never finished its work", t.attempt)
+			} else if x.output != t.output {
+				broken("result", t.id, "its output is %q, the worker said %q", t.output, x.output)
+			}
+		case "FAILED":
+			if t.retries != t.maxRetries {
+				broken("retries", t.id, "failed for good after %d of %d retries", t.retries, t.maxRetries)
+			}
+		}
+		if len(w.plan.Faults) == 0 {
+			again := 0
+			for _, x := range byTask[t] {
+				if x.outcome == "done" {
+					again++
+				}
+			}
+			if again > 1 {
+				broken("once", t, "did its work %d times on a calm day", again)
+			}
+		}
+	}
+
+	started := make(map[string]int)
+	for _, row := range w.query(`SELECT COALESCE(context, '{}')->>'n' FROM workflows WHERE type = 'hooked'`) {
+		started[row[0]]++
+	}
+	for _, e := range events {
+		if n := started[fmt.Sprint(e.n)]; n != 1 {
+			broken("event", fmt.Sprintf("delivery-%d", e.n), "started %d runs", n)
+		}
+	}
+
+	w.checkBusy(broken)
+	w.checkSchedule(broken)
+	w.checkSagas(broken, defs, runStatus, func(id string) []*execution { return byTask[id] })
+	return out
+}
+
+func sortedTasks[T any](m map[string]T) []string {
+	ids := make([]string, 0, len(m))
+	for id := range m {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// checkBusy: nobody asks the database the same thing over and over.
+func (w *World) checkBusy(broken func(rule, subject, format string, args ...any)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var worst question
+	for q, n := range w.asked {
+		if m := w.asked[worst]; n > m || n == m && (q.second < worst.second || q.second == worst.second && q.node+q.text < worst.node+worst.text) {
+			worst = q
+		}
+	}
+	if n := w.asked[worst]; n > tooOften {
+		broken("busy", worst.node, "asked %d times within a second: %s (at %s)", n, worst.text, clock(time.Duration(worst.second)*time.Second))
+	}
+}
+
+// tooOften is more often than any node has a reason to repeat a question
+// within a second.
+const tooOften = 40
+
+// checkSchedule: every minute has exactly one run, whoever led then.
+func (w *World) checkSchedule(broken func(rule, subject, format string, args ...any)) {
+	rows := w.query(`SELECT to_char(to_timestamp(split_part(idempotency_key, ':', 3)::bigint), 'MI:SS') FROM tasks
+		WHERE idempotency_key LIKE 'schedule:%' ORDER BY split_part(idempotency_key, ':', 3)::bigint`)
+	for i, row := range rows {
+		if want := fmt.Sprintf("%02d:00", i+1); row[0] != want {
+			broken("schedule", "tick", "run %d is for %s, not %s", i+1, row[0], want)
+			return
+		}
+	}
+	if len(rows) < int(stormEnds/time.Minute) {
+		broken("schedule", "tick", "only %d runs by %s", len(rows), clock(stormEnds))
+	}
+}
+
+// checkSagas: steps run in order, a run that completes did everything, and
+// one that doesn't leaves nothing behind that could have been undone.
+func (w *World) checkSagas(broken func(rule, subject, format string, args ...any), defs []definition, runStatus map[string]string, executions func(task string) []*execution) {
+	type stepRow struct {
+		status string
+		do     []string // task IDs
+		undo   []string
+	}
+	runs := make(map[string]map[string]*stepRow)
+	name := make(map[string]string)
+	for _, row := range w.query(`SELECT s.workflow_id::text, w.type, s.name, s.status::text, COALESCE(s.task_id::text, ''), COALESCE(s.compensation_task_id::text, ''),
+		COALESCE((SELECT string_agg(COALESCE(i.task_id::text, ''), ',' ORDER BY item_index) FROM workflow_step_items i WHERE i.step_id = s.id AND i.status IN ('COMPLETED', 'COMPENSATED', 'COMPENSATION_FAILED')), ''),
+		COALESCE((SELECT string_agg(COALESCE(i.compensation_task_id::text, ''), ',' ORDER BY item_index) FROM workflow_step_items i WHERE i.step_id = s.id AND i.status IN ('COMPLETED', 'COMPENSATED', 'COMPENSATION_FAILED')), '')
+		FROM workflow_steps s JOIN workflows w ON w.id = s.workflow_id ORDER BY s.workflow_id, s.step_number`) {
+		if runs[row[0]] == nil {
+			runs[row[0]] = make(map[string]*stepRow)
+		}
+		name[row[0]] = row[1]
+		st := &stepRow{status: row[3]}
+		if row[4] != "" {
+			st.do, st.undo = []string{row[4]}, []string{row[5]}
+		}
+		if row[6] != "" {
+			st.do, st.undo = strings.Split(row[6], ","), strings.Split(row[7], ",")
+		}
+		runs[row[0]][row[2]] = st
+	}
+
+	// worked returns when a task's work was done first and last.
+	worked := func(ids []string) (first, last time.Duration, all bool) {
+		first, all = -1, true
+		for _, id := range ids {
+			ok := false
+			for _, x := range executions(id) {
+				if first < 0 || x.start < first {
+					first = x.start
+				}
+				if x.outcome == "done" {
+					last, ok = max(last, x.end), true
+				}
+			}
+			all = all && ok
+		}
+		return first, last, all
+	}
+
+	for _, id := range sortedTasks(runs) {
+		i := slices.IndexFunc(defs, func(d definition) bool { return d.name == name[id] })
+		if i < 0 {
+			continue
+		}
+		steps := runs[id]
+		for _, s := range defs[i].steps {
+			st := steps[s.name]
+			first, _, all := worked(st.do)
+			for _, earlier := range s.after {
+				before := steps[earlier]
+				if _, last, ok := worked(before.do); first >= 0 && len(before.do) > 0 && (!ok || last > first) {
+					broken("order", id, "step %s began at %s, before %s was done", s.name, clock(first), earlier)
+				}
+			}
+			switch runStatus[id] {
+			case "COMPLETED":
+				if st.status != "COMPLETED" || (s.waitsFor == "" && !all) {
+					broken("saga", id, "the run completed, but step %s is %s", s.name, st.status)
+				}
+			case "FAILED", "CANCELLED":
+				switch st.status {
+				case "PENDING", "RUNNING", "COMPENSATING":
+					broken("saga", id, "the run is %s, but step %s is still %s", runStatus[id], s.name, st.status)
+				case "COMPLETED":
+					if s.compensate {
+						broken("saga", id, "the run is %s, but step %s was never undone", runStatus[id], s.name)
+					}
+				}
+			}
+			if st.status == "COMPENSATED" && s.compensate {
+				undoFirst, _, undone := worked(st.undo)
+				if !undone {
+					broken("saga", id, "step %s counts as undone, but its compensation never finished", s.name)
+				}
+				for _, later := range defs[i].steps {
+					if !slices.Contains(later.after, s.name) || steps[later.name].status != "COMPENSATED" {
+						continue
+					}
+					if _, last, ok := worked(steps[later.name].undo); ok && undoFirst < last {
+						broken("order", id, "step %s was undone before %s, which built on it", s.name, later.name)
+					}
+				}
+			}
+		}
+	}
+}

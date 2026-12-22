@@ -7,7 +7,7 @@ CONTROLLER_GEN      ?= go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0
 COMPOSE             ?= docker compose
 WORKERS             ?= 3
 
-.PHONY: help build test test-db lint fmt proto up down logs e2e demo chaos bench clean \
+.PHONY: help build test test-db lint fmt proto up down logs e2e demo chaos sim bench clean \
         operator operator-generate helm-lint kind-up kind-down e2e-k8s docs docs-publish
 
 help: ## Show this help
@@ -55,6 +55,11 @@ CHAOS_FILES := -f docker-compose.yml -f docker-compose.chaos.yml
 chaos: ## Run the chaos suite (Toxiproxy in front of Postgres; restarts the stack)
 	$(COMPOSE) $(CHAOS_FILES) --profile containers up -d --build --wait --scale worker=$(WORKERS)
 	E2E_COMPOSE_FILES=docker-compose.yml,docker-compose.chaos.yml go test -tags 'e2e chaos' -count=1 -v -timeout 30m -run TestChaos ./test/e2e/
+
+SEEDS ?= 100
+
+sim: ## Run $(SEEDS) simulated clusters, each through its own storm (needs CONDUCTOR_TEST_DATABASE_URL)
+	go test ./test/sim -count=1 -v -timeout 60m -run TestSimulation -seeds $(SEEDS)
 
 bench: ## Benchmark the stack at 1, 10 and 50 workers (see BENCHMARKS.md)
 	./scripts/bench.sh

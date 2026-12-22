@@ -20,6 +20,7 @@ The first release will be 0.1.0.
 - **Kubernetes:** a Helm chart, autoscaling on queue depth, and an operator for GitOps.
 - **Interfaces:** an HTTP API described in OpenAPI, clients for Go and Python, and `conductorctl`.
 - **Python:** `sdk/python` has a synchronous and an asynchronous client that follows runs live, a builder that writes workflow definitions in Python, and a helper for scripts that run as tasks. Not on PyPI yet.
+- **Simulation tests:** `test/sim` runs whole clusters in virtual time through storms decided by a seed, so any failure can be repeated exactly.
 - **Retention:** `CONDUCTOR_RETENTION` deletes finished tasks and runs after a while. It is off by default.
 
 ### Known limits

@@ -95,6 +95,11 @@ sequenceDiagram
     </table></div>
     <p>The nightly chaos suite runs a steady load of tasks and sagas through each of these (plus Postgres latency injected with Toxiproxy) and then checks the invariants: no task lost, none stuck, every workflow terminal, compensation run exactly where required.</p>
 
+    <h3 id="simulation">Simulated storms</h3>
+    <p>The chaos suite tries a handful of moments. For the rest there is <code>test/sim</code>: the real coordinators, workers and API run in one process on a virtual clock, against a real Postgres, while a seed decides how long every message takes, what crashes, what freezes, what is cut off from what and whose clock is wrong. Four minutes of a cluster's life take a few seconds, and hundreds of clusters run every night.</p>
+    <p>During a run, triggers check every change of a task. After it, what users were told is compared with the database, and the database with what the workers really did. A seed that breaks a promise is reduced to the faults it needs, and repeats exactly:</p>
+<pre><code>go test ./test/sim -v -run TestSimulation -seed 20</code></pre>
+
     <h2 id="workflows">How workflows run</h2>
     <p>A workflow run is a snapshot of its definition plus a row per step. The coordinator's <strong>reconciler</strong> is a pure function of that state: given which steps completed, failed or are waiting, it decides what to start next. It runs when a step's task finishes, and a periodic sweep re-runs it for every active run, so a missed event can never strand a run.</p>
     <figure class="diagram">

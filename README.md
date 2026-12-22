@@ -415,6 +415,7 @@ make up          # start the stack with 3 workers
 make demo        # kill the leader mid-workflow and watch the run carry on
 make e2e         # end-to-end suite against the running stack
 make chaos       # chaos suite: faults injected under load, then invariant checks
+make sim         # simulated clusters in virtual time, each through its own storm
 make bench       # benchmarks at 1, 10 and 50 workers
 make proto       # regenerate gRPC code (protoc runs in Docker)
 make kind-up     # run Conductor on a local kind cluster (images, KEDA, the chart)
@@ -429,7 +430,14 @@ Database tests need a Postgres server; they create and drop a throwaway database
 CONDUCTOR_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5433/postgres?sslmode=disable' go test ./pkg/db/
 ```
 
-CI runs lint, unit and database tests with the race detector, the end-to-end suite over plaintext (with tracing and the observability stack on) and mutual TLS, the operator's tests, the chart's lint and render checks, and the end-to-end suite again on a kind cluster, with dev Postgres and with CloudNativePG. The chaos suite runs nightly.
+[`test/sim`](test/sim/) uses the same server. It runs the real coordinators, workers and API in one process on a virtual clock, with a made-up network and a seed that decides everything that goes wrong. A failure prints the faults it needs and the command that repeats it exactly:
+
+```bash
+go test ./test/sim -v -run TestSimulation -seed 20     # one cluster, with its story
+go test ./test/sim -run TestSimulation -seeds 500      # five hundred of them
+```
+
+CI runs lint, unit and database tests with the race detector, the end-to-end suite over plaintext (with tracing and the observability stack on) and mutual TLS, the operator's tests, the chart's lint and render checks, and the end-to-end suite again on a kind cluster, with dev Postgres and with CloudNativePG. The chaos suite and a few hundred more simulated clusters run nightly.
 
 To release a version, give it a section in [CHANGELOG.md](CHANGELOG.md) and push its tag (`git tag v0.1.0 && git push origin v0.1.0`). [release.yml](.github/workflows/release.yml) then publishes binaries, images for amd64 and arm64, and the Helm chart.
 
@@ -437,6 +445,7 @@ To release a version, give it a section in [CHANGELOG.md](CHANGELOG.md) and push
 
 - **High availability:** killing the leader coordinator mid-workflow loses nothing; a standby takes over in 0.5–1 s.
 - **Chaos-tested:** a steady workload survives killed workers and coordinators, a network partition, Postgres latency, a cut database connection and a Postgres restart, with every task completed and every saga compensated exactly where it should be.
+- **Simulation-tested:** hundreds of seeded clusters run in virtual time on the real engine and a real Postgres, through crashes, freezes, one-way network cuts and wrong clocks. Any failure repeats from its seed. How it works and what it found: [ADR 0005](docs/adr/0005-simulation-testing.md).
 - **Benchmarks:** about 800 no-op tasks/s drained and ~5 ms idle dispatch on a laptop; see [BENCHMARKS.md](BENCHMARKS.md).
 - **Design records:** [docs/adr](docs/adr/).
 

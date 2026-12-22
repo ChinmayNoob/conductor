@@ -47,6 +47,10 @@ spec:
             # Standbys redirect callers here when this coordinator leads.
             - name: CONDUCTOR_COORDINATOR_ADVERTISE_ADDR
               value: "$(POD_IP):8080"
+            {{- with $c.retention }}
+            - name: CONDUCTOR_RETENTION
+              value: {{ . | quote }}
+            {{- end }}
             {{- with $c.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

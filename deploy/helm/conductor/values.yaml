@@ -75,6 +75,9 @@ coordinator:
   # One leads (elected through a Postgres advisory lock); the rest stand by
   # and take over within seconds.
   replicas: 2
+  # Delete tasks and workflow runs this long after they finish, e.g. 30d (at
+  # least 1d). Empty keeps them forever.
+  retention: ""
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {memory: 512Mi}

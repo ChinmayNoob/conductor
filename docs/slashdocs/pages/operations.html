@@ -103,6 +103,17 @@ conductorctl workers           # every worker: address, labels, slots, running, 
       <dd>The image or its pull secret is wrong, or no node fits the pod's resources and node selector. The error says which.</dd>
     </dl>
 
+    <h2 id="retention">Deleting old work</h2>
+    <p>By default Conductor keeps every task and workflow run, so the database keeps growing. Set <code>CONDUCTOR_RETENTION</code> on the coordinators (<code>coordinator.retention</code> in the Helm chart) to delete them a while after they finish, for example <code>30d</code> or <code>720h</code>. Every minute the leader deletes what has become too old, in small batches.</p>
+    <ul>
+      <li>A run goes as a whole, with its steps, tasks, signals and agent conversations. Unfinished work is never deleted, however old.</li>
+      <li>Dead-lettered tasks go too, so requeue the ones you still need in time.</li>
+      <li>An idempotency key is forgotten with its task or run: using it again starts new work.</li>
+      <li>The minimum is <code>24h</code>, because daily model budgets add up what the day's tasks spent.</li>
+      <li>Turning it on deletes everything that is already too old, and there is no undo: take a backup first if you may want it back.</li>
+      <li><code>conductor_pruned_total</code> counts what was deleted. Postgres reuses the freed space for new rows but doesn't shrink its files.</li>
+    </ul>
+
     <h2 id="backup">Backup and restore</h2>
     <p>Postgres holds everything: tasks and their history, definitions, runs, schedules, keys. Back it up like any production database (CloudNativePG or managed-service backups with point-in-time recovery, or <code>pg_dump</code>). After a restore, start the coordinators: the leader rebuilds its state from the database, and tasks that were running at backup time are recovered as lost and retried.</p>
 
@@ -147,6 +158,7 @@ conductorctl workers           # every worker: address, labels, slots, running, 
       <thead><tr><th>Variable</th><th>Default</th><th>Meaning</th></tr></thead>
       <tbody>
         <tr><td><code>CONDUCTOR_PRIORITY_AGING</code></td><td><code>60s</code></td><td>Waiting tasks gain a priority level per interval; <code>0</code> is strict priority</td></tr>
+        <tr><td><code>CONDUCTOR_RETENTION</code></td><td><code>0</code></td><td>Delete tasks and runs this long after they finish; see <a href="#retention">deleting old work</a></td></tr>
         <tr><td><code>CONDUCTOR_MAX_OUTPUT_BYTES</code></td><td>1 MiB</td><td>Output kept per task (beginning and end)</td></tr>
         <tr><td><code>CONDUCTOR_MAX_REQUEST_BYTES</code></td><td>1 MiB</td><td>Largest accepted request body</td></tr>
         <tr><td><code>CONDUCTOR_LOG_LEVEL</code>, <code>_FORMAT</code></td><td><code>info</code>, <code>text</code></td><td><code>debug</code> to <code>error</code>; <code>text</code> or <code>json</code></td></tr>

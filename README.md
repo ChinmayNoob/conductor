@@ -333,6 +333,7 @@ All settings are environment variables; [.env.example](.env.example) lists them.
 | `CONDUCTOR_WORKER_TASK_TYPES` | | Run only these task types, e.g. `k8s` (default: every type the worker can) |
 | `CONDUCTOR_WORKER_PASS_ENV` | | Worker variables tasks may see, e.g. `AWS_REGION` |
 | `CONDUCTOR_PRIORITY_AGING` | `60s` | Waiting tasks gain one priority level per interval (`0` disables it) |
+| `CONDUCTOR_RETENTION` | `0` | Delete tasks and workflow runs this long after they finish, e.g. `30d` (`0` keeps them forever) |
 | `CONDUCTOR_SHUTDOWN_TIMEOUT` | `25s` | How long a stopping worker lets running tasks finish |
 | `CONDUCTOR_METRICS_LISTEN` | `:9090` | Prometheus metrics (`off` disables them) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | | Send traces over OTLP/gRPC; standard `OTEL_*` variables apply |

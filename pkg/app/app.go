@@ -61,6 +61,7 @@ func RunCoordinator(ctx context.Context, cfg *config.Config) error {
 		DSN:           db.WithUTC(cfg.DB.DSN()),
 		DialOptions:   dialOpts,
 		PriorityAging: cfg.PriorityAging,
+		Retention:     cfg.Retention,
 	})
 	prometheus.MustRegister(srv.Collector())
 	// Standbys are ready too: they redirect callers to the leader.

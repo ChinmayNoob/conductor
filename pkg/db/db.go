@@ -32,7 +32,7 @@ type DB struct {
 // Open connects to Postgres, retrying until ctx is done so components can
 // start before the database is ready.
 func Open(ctx context.Context, dsn string) (*DB, error) {
-	conn, err := sql.Open("postgres", withIdleLimit(WithUTC(dsn)))
+	conn, err := sql.Open("postgres", withoutJIT(withIdleLimit(WithUTC(dsn))))
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
@@ -65,6 +65,11 @@ func Open(ctx context.Context, dsn string) (*DB, error) {
 func withIdleLimit(dsn string) string {
 	return withParam(dsn, "idle_in_transaction_session_timeout", "10000")
 }
+
+// withoutJIT turns off JIT compilation. The pick query's cost estimate grows
+// with the tasks table (limits count rows), and past jit_above_cost Postgres
+// spends over a second compiling a query that then runs for 2 ms.
+func withoutJIT(dsn string) string { return withParam(dsn, "jit", "off") }
 
 // WithUTC pins the session time zone to UTC. Several columns are TIMESTAMP
 // without a zone and are compared with NOW(), so the session zone must match

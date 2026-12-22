@@ -363,50 +363,7 @@ func (db *DB) PickTasks(ctx context.Context, opts PickOptions, limit int) ([]*Ta
 		return nil, err
 	}
 
-	query, args := db.fence(
-		`WITH candidates AS (
-			 SELECT t.id, t.namespace, t.queue, t.dispatch_key
-			 FROM tasks t
-			 LEFT JOIN queues q ON q.namespace = t.namespace AND q.name = t.queue
-			 LEFT JOIN namespaces n ON n.name = t.namespace
-			 WHERE t.status = 'QUEUED'
-			   AND t.picked_at IS NULL
-			   AND t.scheduled_at <= NOW()
-			   AND NOT COALESCE(q.paused, false)
-			   AND EXISTS (SELECT 1 FROM jsonb_array_elements($1::jsonb) w
-			               WHERE (w->'labels') @> t.requirements
-			                 AND t.requirements @> COALESCE(w->'exclusive', '{}'))
-			   AND (q.concurrency_limit IS NULL OR q.concurrency_limit > (`+queueRunning+`))
-			   AND (q.rate_limit IS NULL OR q.rate_limit > (`+queueRecent+`))
-			   AND (q.tokens_per_minute IS NULL OR q.tokens_per_minute > (`+queueRecentTokens+`))
-			   AND (n.max_concurrency IS NULL OR n.max_concurrency > (`+namespaceRunning+`))
-			 ORDER BY t.dispatch_key
-			 LIMIT $2 * 4
-			 FOR UPDATE OF t SKIP LOCKED
-		 ),
-		 ranked AS (
-			 SELECT c.*,
-			        row_number() OVER (PARTITION BY c.namespace, c.queue ORDER BY c.dispatch_key) AS in_queue,
-			        row_number() OVER (PARTITION BY c.namespace ORDER BY c.dispatch_key) AS in_namespace
-			 FROM candidates c
-		 ),
-		 allowed AS (
-			 SELECT t.id
-			 FROM ranked t
-			 LEFT JOIN queues q ON q.namespace = t.namespace AND q.name = t.queue
-			 LEFT JOIN namespaces n ON n.name = t.namespace
-			 WHERE (q.concurrency_limit IS NULL OR t.in_queue <= q.concurrency_limit - (`+queueRunning+`))
-			   AND (q.rate_limit IS NULL OR t.in_queue <= q.rate_limit - (`+queueRecent+`))
-			   AND (n.max_concurrency IS NULL OR t.in_namespace <= n.max_concurrency - (`+namespaceRunning+`))
-			 ORDER BY t.dispatch_key
-			 LIMIT $2
-		 )
-		 UPDATE tasks
-		 SET picked_at = NOW(), last_dispatched_at = NOW(), attempt = attempt + 1
-		 WHERE id IN (SELECT id FROM allowed) `+fenceMarker+`
-		 RETURNING `+taskColumns,
-		workers, limit,
-	)
+	query, args := db.fence(pickQuery, string(workers), limit)
 	rows, err := db.q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to pick tasks: %w", err)
@@ -437,18 +394,73 @@ func (db *DB) PickTasks(ctx context.Context, opts PickOptions, limit int) ([]*Ta
 	return tasks, nil
 }
 
-// Counts used by the pick query, correlated on the candidate row t.
-const (
-	queueRunning = `SELECT count(*) FROM tasks r WHERE r.namespace = t.namespace AND r.queue = t.queue
-		AND r.picked_at IS NOT NULL AND r.status IN ('QUEUED', 'STARTED')`
-	queueRecent = `SELECT count(*) FROM tasks r WHERE r.namespace = t.namespace AND r.queue = t.queue
-		AND r.last_dispatched_at > NOW() - make_interval(secs => q.rate_period_seconds)`
-	// Tokens used by the queue's tasks dispatched in the last minute.
-	queueRecentTokens = `SELECT COALESCE(sum(r.input_tokens + r.output_tokens), 0) FROM tasks r
-		WHERE r.namespace = t.namespace AND r.queue = t.queue AND r.last_dispatched_at > NOW() - INTERVAL '1 minute'`
-	namespaceRunning = `SELECT count(*) FROM tasks r WHERE r.namespace = t.namespace
-		AND r.picked_at IS NOT NULL AND r.status IN ('QUEUED', 'STARTED')`
-)
+// pickQuery works out each limit once, in open_queues and open_namespaces:
+// room is how many more tasks may start (NULL: no limit). Evaluated per
+// candidate row instead, a limit made every pick cost the length of the
+// backlog times the number of running or recent tasks.
+//
+// The worker match is a scalar subquery on purpose. As an EXISTS, Postgres
+// turns it into a semi-join that it expects to match almost nothing, so it may
+// read and sort every queued task instead of walking the dispatch_key index.
+// The CASE checks the cheap condition first, for long blocked backlogs.
+//
+// A limit can turn down candidates, so when there is one, more are looked at
+// (and locked) than will be claimed.
+const pickQuery = `WITH open_queues AS MATERIALIZED (
+		 SELECT q.namespace, q.name,
+		        LEAST(
+		            q.concurrency_limit - CASE WHEN q.concurrency_limit IS NOT NULL THEN (
+		                SELECT count(*) FROM tasks r WHERE r.namespace = q.namespace AND r.queue = q.name
+		                AND r.picked_at IS NOT NULL AND r.status IN ('QUEUED', 'STARTED')) END,
+		            q.rate_limit - CASE WHEN q.rate_limit IS NOT NULL THEN (
+		                SELECT count(*) FROM tasks r WHERE r.namespace = q.namespace AND r.queue = q.name
+		                AND r.last_dispatched_at > NOW() - make_interval(secs => q.rate_period_seconds)) END,
+		            -- Closed while paused, or while the last minute's tasks used up the tokens.
+		            CASE WHEN q.paused OR q.tokens_per_minute <= (
+		                SELECT COALESCE(sum(r.input_tokens + r.output_tokens), 0) FROM tasks r
+		                WHERE r.namespace = q.namespace AND r.queue = q.name
+		                AND r.last_dispatched_at > NOW() - INTERVAL '1 minute') THEN 0 END) AS room
+		 FROM queues q
+	 ),
+	 open_namespaces AS MATERIALIZED (
+		 SELECT n.name, n.max_concurrency - (
+		            SELECT count(*) FROM tasks r WHERE r.namespace = n.name
+		            AND r.picked_at IS NOT NULL AND r.status IN ('QUEUED', 'STARTED')) AS room
+		 FROM namespaces n WHERE n.max_concurrency IS NOT NULL
+	 ),
+	 candidates AS (
+		 SELECT t.id, t.namespace, t.queue, t.dispatch_key, q.room AS queue_room, n.room AS namespace_room
+		 FROM tasks t
+		 LEFT JOIN open_queues q ON q.namespace = t.namespace AND q.name = t.queue
+		 LEFT JOIN open_namespaces n ON n.name = t.namespace
+		 WHERE t.status = 'QUEUED'
+		   AND t.picked_at IS NULL
+		   AND t.scheduled_at <= NOW()
+		   AND CASE WHEN COALESCE(q.room, 1) > 0 AND COALESCE(n.room, 1) > 0 THEN (
+		           SELECT bool_or((w->'labels') @> t.requirements AND t.requirements @> COALESCE(w->'exclusive', '{}'))
+		           FROM jsonb_array_elements($1::jsonb) w) END
+		 ORDER BY t.dispatch_key
+		 LIMIT CASE WHEN EXISTS (SELECT 1 FROM open_queues WHERE room > 0) OR EXISTS (SELECT 1 FROM open_namespaces)
+		            THEN $2 * 4 ELSE $2 END
+		 FOR UPDATE OF t SKIP LOCKED
+	 ),
+	 ranked AS (
+		 SELECT c.*,
+		        row_number() OVER (PARTITION BY c.namespace, c.queue ORDER BY c.dispatch_key) AS in_queue,
+		        row_number() OVER (PARTITION BY c.namespace ORDER BY c.dispatch_key) AS in_namespace
+		 FROM candidates c
+	 ),
+	 allowed AS (
+		 SELECT id FROM ranked
+		 WHERE (queue_room IS NULL OR in_queue <= queue_room)
+		   AND (namespace_room IS NULL OR in_namespace <= namespace_room)
+		 ORDER BY dispatch_key
+		 LIMIT $2
+	 )
+	 UPDATE tasks
+	 SET picked_at = NOW(), last_dispatched_at = NOW(), attempt = attempt + 1
+	 WHERE id IN (SELECT id FROM allowed) ` + fenceMarker + `
+	 RETURNING ` + taskColumns
 
 // SetPriorityAging stores the aging interval used for dispatch order and,
 // if it changed, re-keys every queued task.

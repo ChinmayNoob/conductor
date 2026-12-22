@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,9 +19,16 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-func TestModelCallSpans(t *testing.T) {
+// recorder collects every span. Tracers follow only the first provider that is
+// set, so repeated runs (-count) have to share one.
+var recorder = sync.OnceValue(func() *tracetest.SpanRecorder {
 	rec := tracetest.NewSpanRecorder()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	return rec
+})
+
+func TestModelCallSpans(t *testing.T) {
+	rec := recorder()
 	last := func() (sdktrace.ReadOnlySpan, map[attribute.Key]attribute.Value) {
 		spans := rec.Ended()
 		s := spans[len(spans)-1]
@@ -65,13 +74,14 @@ func TestModelCallSpans(t *testing.T) {
 	}
 
 	// Failures say what kind they are.
-	code := http.StatusInternalServerError
+	var code atomic.Int64 // the server reads it on its own goroutine
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if code == 0 {
+		status := int(code.Load())
+		if status == 0 {
 			time.Sleep(200 * time.Millisecond)
 			return
 		}
-		w.WriteHeader(code)
+		w.WriteHeader(status)
 	}))
 	defer srv.Close()
 	p, err = New(Config{BaseURL: srv.URL, DefaultModel: "m", Timeout: 50 * time.Millisecond})
@@ -79,7 +89,7 @@ func TestModelCallSpans(t *testing.T) {
 		t.Fatal(err)
 	}
 	for c, want := range map[int]string{500: "500", 400: "400", 429: "429", 0: "timeout"} {
-		code = c
+		code.Store(int64(c))
 		if _, err := p.Complete(context.Background(), Request{}); err == nil {
 			t.Fatalf("status %d: no error", c)
 		}

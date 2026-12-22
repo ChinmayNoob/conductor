@@ -2,6 +2,7 @@ package tracing
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,11 +12,19 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
+// recorder collects every span. Tracers follow only the first provider that is
+// set, so repeated runs (-count) have to share one.
+var recorder = sync.OnceValue(func() *tracetest.SpanRecorder {
+	rec := tracetest.NewSpanRecorder()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec), sdktrace.WithIDGenerator(idGenerator{})))
+	return rec
+})
+
 // A child can be started before its parent is recorded, by code that knows
 // only the parent's seed, and still ends up below it.
 func TestDurableSpansNest(t *testing.T) {
-	rec := tracetest.NewSpanRecorder()
-	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec), sdktrace.WithIDGenerator(idGenerator{})))
+	rec := recorder()
+	before := len(rec.Ended())
 
 	ctx, root := Start(context.Background(), "request")
 	root.End()
@@ -26,7 +35,7 @@ func TestDurableSpansNest(t *testing.T) {
 	start := time.Now().Add(-time.Hour)
 	Finished{Parent: parent, Seed: "agent:1", Name: "invoke_agent x", Start: start, End: start.Add(time.Minute), ErrorType: "timeout", Error: "too slow"}.Record()
 
-	spans := rec.Ended()
+	spans := rec.Ended()[before:]
 	if len(spans) != 3 {
 		t.Fatalf("%d spans", len(spans))
 	}
@@ -46,7 +55,7 @@ func TestDurableSpansNest(t *testing.T) {
 
 	// Without a trace there is nothing to record or to be below.
 	Finished{Seed: "x", Name: "x"}.Record()
-	if len(rec.Ended()) != 3 || ChildOf("", "x") != "" || ChildOf("a-b-c-d", "x") != "" {
+	if len(rec.Ended()) != before+3 || ChildOf("", "x") != "" || ChildOf("a-b-c-d", "x") != "" {
 		t.Error("made a span without a trace")
 	}
 }

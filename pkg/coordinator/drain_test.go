@@ -79,7 +79,7 @@ func benchDrain(b *testing.B, submit func(*Server)) {
 	check(b, err)
 	_, _, err = s.db.SaveDefinition(ctx, "default", def.Name, spec)
 	check(b, err)
-	conn, err := sql.Open("postgres", testDSN[s])
+	conn, err := sql.Open("postgres", dsnOf(s))
 	check(b, err)
 	defer conn.Close()
 

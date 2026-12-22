@@ -19,7 +19,7 @@ import (
 // that nothing about it goes unrecorded.
 func checkHistories(t testing.TB, s *Server) {
 	t.Helper()
-	conn, err := sql.Open("postgres", testDSN[s])
+	conn, err := sql.Open("postgres", dsnOf(s))
 	check(t, err)
 	defer conn.Close()
 	rows, err := conn.Query(`SELECT id FROM workflows`)

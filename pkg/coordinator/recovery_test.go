@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,8 +54,8 @@ func newLeader(t testing.TB) *Server {
 	s.db, s.log, s.epoch, s.fencedOut = d, slog.Default(), epoch, make(chan struct{})
 	dsn := db.WithUTC(u.String())
 	s.opts.Listen = func(ctx context.Context, notified func(string)) error { return db.Listen(ctx, dsn, notified) }
-	testDSN[s] = dsn
-	t.Cleanup(func() { delete(testDSN, s) })
+	testDSN.Store(s, dsn)
+	t.Cleanup(func() { testDSN.Delete(s) })
 	for _, w := range s.workers {
 		w.Slots, w.LastSeen, w.client = 5, time.Now(), unreachableWorker{}
 	}
@@ -65,12 +66,17 @@ func newLeader(t testing.TB) *Server {
 }
 
 // testDSN holds the database of each server made by newDBServer.
-var testDSN = make(map[*Server]string)
+var testDSN sync.Map
+
+func dsnOf(s *Server) string {
+	dsn, _ := testDSN.Load(s)
+	return dsn.(string)
+}
 
 // execSQL runs statements directly, e.g. to age rows or inject faults.
 func execSQL(t *testing.T, s *Server, query string) {
 	t.Helper()
-	conn, err := sql.Open("postgres", testDSN[s])
+	conn, err := sql.Open("postgres", dsnOf(s))
 	check(t, err)
 	defer conn.Close()
 	_, err = conn.Exec(query)

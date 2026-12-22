@@ -50,6 +50,8 @@ service CoordinatorService {
   rpc UpdateTaskStatus (UpdateTaskStatusRequest) returns (UpdateTaskStatusResponse) {}
 
   rpc SubmitWorkflow (WorkflowRequest) returns (WorkflowResponse) {}
+  // Starts a new run from a finished one, at a step.
+  rpc ForkWorkflow (ForkWorkflowRequest) returns (WorkflowResponse) {}
   rpc CancelWorkflow (CancelWorkflowRequest) returns (CancelWorkflowResponse) {}
   // Returns a running task's live output from the worker running it.
   rpc GetTaskOutput (TaskOutputRequest) returns (TaskOutputResponse) {}
@@ -148,6 +150,15 @@ message WorkflowRequest {
 message WorkflowResponse {
   string workflow_id = 1;
   bool created = 2;
+}
+
+message ForkWorkflowRequest {
+  string workflow_id = 1;              // the original run
+  string namespace = 2;
+  string from_step = 3;                // it and what follows run anew
+  int32 version = 4;                   // of the definition; 0 = the original's
+  string input_json = 5;               // JSON object of the inputs to change
+  string idempotency_key = 6;
 }
 
 message CancelWorkflowRequest {

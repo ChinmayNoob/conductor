@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,6 +39,8 @@ type Workflow struct {
 	CancelRequested   bool
 	IdempotencyKey    string
 	TraceParent       string
+	ForkedFrom        *uuid.UUID // the run it branched off from, which may be deleted by now
+	ForkedAt          string     // the step it started anew from
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }
@@ -55,14 +58,15 @@ type WorkflowStep struct {
 }
 
 const workflowColumns = `id, namespace, type, definition_version, definition, status, context,
-	error_message, cancel_requested, idempotency_key, trace_parent, created_at, updated_at`
+	error_message, cancel_requested, idempotency_key, trace_parent, forked_from, COALESCE(forked_at, ''),
+	created_at, updated_at`
 
 func scanWorkflow(row scanner) (*Workflow, error) {
 	wf := &Workflow{}
 	var def nullJSON
 	var errMsg, idemKey, traceParent sql.NullString
 	err := row.Scan(&wf.ID, &wf.Namespace, &wf.Type, &wf.DefinitionVersion, &def, &wf.Status, &wf.Input,
-		&errMsg, &wf.CancelRequested, &idemKey, &traceParent, &wf.CreatedAt, &wf.UpdatedAt)
+		&errMsg, &wf.CancelRequested, &idemKey, &traceParent, &wf.ForkedFrom, &wf.ForkedAt, &wf.CreatedAt, &wf.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -82,6 +86,14 @@ type NewWorkflow struct {
 	Steps             []string // step names, in definition order
 	IdempotencyKey    string
 	TraceParent       string
+	Fork              *Fork // nil for a run that starts from the beginning
+}
+
+// Fork is where a run that branches off from another starts.
+type Fork struct {
+	From    uuid.UUID
+	Step    string
+	Inherit []string // steps whose results it takes over
 }
 
 // CreateWorkflow inserts a run and its PENDING steps. If the idempotency key
@@ -95,15 +107,20 @@ func (db *DB) CreateWorkflow(ctx context.Context, n NewWorkflow) (wf *Workflow, 
 	if n.IdempotencyKey != "" {
 		idemKey = n.IdempotencyKey
 	}
+	var fork Fork
+	var forkedFrom any
+	if n.Fork != nil {
+		fork, forkedFrom = *n.Fork, n.Fork.From
+	}
 
 	err = db.WithTx(ctx, func(tx *DB) error {
 		var err error
 		wf, err = scanWorkflow(tx.q.QueryRowContext(ctx,
-			`INSERT INTO workflows (namespace, type, definition_version, definition, status, current_step, context, idempotency_key, trace_parent)
-			 VALUES ($1, $2, $3, $4, 'RUNNING', 0, $5, $6, NULLIF($7, ''))
+			`INSERT INTO workflows (namespace, type, definition_version, definition, status, current_step, context, idempotency_key, trace_parent, forked_from, forked_at)
+			 VALUES ($1, $2, $3, $4, 'RUNNING', 0, $5, $6, NULLIF($7, ''), $8, NULLIF($9, ''))
 			 ON CONFLICT (namespace, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
 			 RETURNING `+workflowColumns,
-			n.Namespace, n.Name, n.DefinitionVersion, []byte(n.Definition), []byte(n.Input), idemKey, n.TraceParent,
+			n.Namespace, n.Name, n.DefinitionVersion, []byte(n.Definition), []byte(n.Input), idemKey, n.TraceParent, forkedFrom, fork.Step,
 		))
 		if errors.Is(err, sql.ErrNoRows) && n.IdempotencyKey != "" {
 			wf, err = scanWorkflow(tx.q.QueryRowContext(ctx,
@@ -116,6 +133,12 @@ func (db *DB) CreateWorkflow(ctx context.Context, n NewWorkflow) (wf *Workflow, 
 		}
 		created = true
 		for i, name := range n.Steps {
+			if slices.Contains(fork.Inherit, name) {
+				if err := tx.inheritStep(ctx, wf.ID, i, name, fork.From); err != nil {
+					return err
+				}
+				continue
+			}
 			if _, err := tx.q.ExecContext(ctx,
 				`INSERT INTO workflow_steps (workflow_id, step_number, name, status) VALUES ($1, $2, $3, 'PENDING')`,
 				wf.ID, i, name); err != nil {
@@ -128,6 +151,58 @@ func (db *DB) CreateWorkflow(ctx context.Context, n NewWorkflow) (wf *Workflow, 
 		return nil, false, fmt.Errorf("failed to create workflow: %w", err)
 	}
 	return wf, created, nil
+}
+
+// inheritStep adds a step that is COMPLETED from the start, with the outputs
+// it had in another run. They are copied, since that run may be deleted. Its
+// task, agent and items aren't: later steps see only outputs. A decision is
+// kept, for the record of who made it.
+func (db *DB) inheritStep(ctx context.Context, workflowID uuid.UUID, number int, name string, from uuid.UUID) error {
+	result, err := db.q.ExecContext(ctx,
+		`INSERT INTO workflow_steps (workflow_id, step_number, name, status, step_outputs, inherited_from,
+		     wait_kind, wait_signal, wait_message, decision, decided_by, decided_at)
+		 SELECT $1, $2, s.name, 'COMPLETED', `+stepOutputs+`, COALESCE(s.inherited_from, s.workflow_id),
+		     s.wait_kind, s.wait_signal, s.wait_message, s.decision, s.decided_by, s.decided_at
+		 FROM workflow_steps s
+		 LEFT JOIN tasks t ON t.id = s.task_id
+		 LEFT JOIN agent_runs a ON a.id = s.agent_run_id
+		 WHERE s.workflow_id = $4 AND s.name = $3`, workflowID, number, name, from)
+	if err != nil {
+		return err
+	}
+	if ok, err := rowsChanged(result); err != nil || !ok {
+		return errors.Join(err, fmt.Errorf("run %s has no step %q to inherit", from, name))
+	}
+	return nil
+}
+
+// ForkedRun is a run that branched off from another.
+type ForkedRun struct {
+	ID        uuid.UUID
+	Step      string
+	Status    WorkflowStatus
+	CreatedAt time.Time
+}
+
+// ListForks returns up to limit runs that branched off from a run, newest
+// first.
+func (db *DB) ListForks(ctx context.Context, id uuid.UUID, limit int) ([]ForkedRun, error) {
+	rows, err := db.q.QueryContext(ctx,
+		`SELECT id, COALESCE(forked_at, ''), status, created_at FROM workflows WHERE forked_from = $1
+		 ORDER BY created_at DESC, id LIMIT $2`, id, limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list forks: %w", err)
+	}
+	defer rows.Close()
+	var out []ForkedRun
+	for rows.Next() {
+		var f ForkedRun
+		if err := rows.Scan(&f.ID, &f.Step, &f.Status, &f.CreatedAt); err != nil {
+			return nil, fmt.Errorf("failed to list forks: %w", err)
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }
 
 // GetWorkflow returns the workflow, or nil if it doesn't exist.
@@ -288,7 +363,15 @@ type StepState struct {
 	AgentTurn      int
 	AgentPhase     string
 	AgentToolCalls int
+	// InheritedFrom is the run that did the step's work, if a forked run
+	// took over its result.
+	InheritedFrom *uuid.UUID
 }
+
+// stepOutputs are a step's outputs, wherever they come from: its task (t),
+// itself (s: a decision, or what its items came to) or its agent (a).
+const stepOutputs = `COALESCE(t.outputs, s.step_outputs,
+	CASE WHEN a.answer IS NOT NULL THEN jsonb_build_object('answer', a.answer) END, '{}')`
 
 func (db *DB) GetStepStates(ctx context.Context, workflowID uuid.UUID) ([]*StepState, error) {
 	rows, err := db.q.QueryContext(ctx,
@@ -298,11 +381,11 @@ func (db *DB) GetStepStates(ctx context.Context, workflowID uuid.UUID) ([]*StepS
 		             WHEN a.id IS NOT NULL THEN CASE WHEN a.status = 'RUNNING' THEN 'STARTED' ELSE a.status END
 		             ELSE COALESCE(t.status::text, '') END,
 		        COALESCE(t.error_message, s.decision_error, a.error_message, ''),
-		        COALESCE(t.outputs, s.step_outputs, CASE WHEN a.answer IS NOT NULL THEN jsonb_build_object('answer', a.answer) END, '{}'),
+		        `+stepOutputs+`,
 		        COALESCE(c.status::text, ''),
 		        COALESCE(s.wait_kind, ''), COALESCE(s.wait_message, s.wait_signal, ''), s.wait_deadline,
 		        COALESCE(s.decided_by, ''), s.agent_run_id, COALESCE(t.cancel_requested, false),
-		        COALESCE(a.turn, 0), COALESCE(a.phase, ''), COALESCE(a.tool_calls, 0)
+		        COALESCE(a.turn, 0), COALESCE(a.phase, ''), COALESCE(a.tool_calls, 0), s.inherited_from
 		 FROM workflow_steps s
 		 LEFT JOIN tasks t ON t.id = s.task_id
 		 LEFT JOIN tasks c ON c.id = s.compensation_task_id
@@ -320,7 +403,7 @@ func (db *DB) GetStepStates(ctx context.Context, workflowID uuid.UUID) ([]*StepS
 		if err := rows.Scan(&s.ID, &s.WorkflowID, &s.StepNumber, &s.Name, &s.TaskID, &s.CompensationTaskID,
 			&s.Status, &s.CreatedAt, &s.UpdatedAt, &s.TaskStatus, &s.TaskError, &s.Outputs,
 			&s.CompensationStatus, &s.WaitKind, &s.WaitMessage, &s.WaitDeadline, &s.DecidedBy, &s.AgentRunID, &s.CancelRequested,
-			&s.AgentTurn, &s.AgentPhase, &s.AgentToolCalls); err != nil {
+			&s.AgentTurn, &s.AgentPhase, &s.AgentToolCalls, &s.InheritedFrom); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

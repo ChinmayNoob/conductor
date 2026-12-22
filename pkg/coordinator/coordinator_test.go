@@ -19,6 +19,7 @@ func newTestServer(workerIDs ...uint32) *Server {
 		wake:     make(chan struct{}, 1),
 		opts:     Options{DialOptions: []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}},
 	}
+	s.writer.s = s
 	for _, id := range workerIDs {
 		s.workers[id] = &Worker{
 			ID:        id,

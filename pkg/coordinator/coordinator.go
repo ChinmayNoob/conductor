@@ -153,6 +153,7 @@ type Server struct {
 	lastWorkerID uint32
 
 	sends     sync.WaitGroup // dispatches in progress
+	writer    taskWriter
 	wake      chan struct{}
 	wakeSched chan struct{}
 }
@@ -160,7 +161,7 @@ type Server struct {
 // NewServer creates a coordinator. Call Run to campaign and, once elected,
 // dispatch.
 func NewServer(database *db.DB, opts Options) *Server {
-	return &Server{
+	s := &Server{
 		db:        database,
 		opts:      opts,
 		log:       slog.Default(),
@@ -169,6 +170,8 @@ func NewServer(database *db.DB, opts Options) *Server {
 		wake:      make(chan struct{}, 1),
 		wakeSched: make(chan struct{}, 1),
 	}
+	s.writer.s = s
+	return s
 }
 
 // Run campaigns for leadership and leads whenever elected, until ctx ends.
@@ -523,12 +526,7 @@ func (s *Server) sendTask(ctx context.Context, worker *Worker, t *db.Task) {
 	// The worker has the task: record it as started. A result may already
 	// have arrived for a fast task, in which case this changes nothing.
 	s.updateTracked(t.ID, t.Attempt, func(d *dispatchedTask) { d.acceptedAt = time.Now() })
-	var started bool
-	err = s.fencedStmt(ctx, func(q *db.DB) error {
-		var err error
-		started, err = q.MarkTaskStarted(ctx, t.ID, t.Attempt, int64(worker.ID))
-		return err
-	})
+	started, err := s.writer.started(db.StartReport{ID: t.ID, Attempt: t.Attempt, WorkerID: int64(worker.ID)})
 	switch {
 	case errors.Is(err, errNotLeader) || errors.Is(err, db.ErrFenced):
 	case err != nil:
@@ -1000,10 +998,8 @@ func (s *Server) UpdateTaskStatus(ctx context.Context, req *grpcapi.UpdateTaskSt
 
 	case grpcapi.TaskStatus_COMPLETE:
 		var r db.TaskResult
-		err = s.fencedStmt(ctx, func(q *db.DB) error {
-			var err error
-			r, err = q.MarkTaskCompleted(ctx, taskID, attempt, int64(d.workerID), req.Output, req.Outputs)
-			return err
+		r, err = s.writer.completed(db.CompleteReport{
+			ID: taskID, Attempt: attempt, WorkerID: int64(d.workerID), Output: req.Output, Outputs: req.Outputs,
 		})
 		if err == nil {
 			s.releaseTask(taskID, attempt)

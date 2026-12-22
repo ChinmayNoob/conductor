@@ -585,20 +585,8 @@ func (db *DB) RetryTaskAfter(ctx context.Context, id uuid.UUID, attempt int, out
 }
 
 func (db *DB) MarkTaskStarted(ctx context.Context, id uuid.UUID, attempt int, workerID int64) (bool, error) {
-	query, args := db.fence(
-		`UPDATE tasks SET status = 'STARTED', started_at = NOW(), worker_id = $2
-		 WHERE id = $1 AND status = 'QUEUED' AND picked_at IS NOT NULL AND attempt = $3 `+fenceMarker,
-		id, workerID, attempt,
-	)
-	result, err := db.q.ExecContext(ctx, query, args...)
-	if err != nil {
-		return false, fmt.Errorf("failed to mark task started: %w", err)
-	}
-	changed, err := rowsChanged(result)
-	if err == nil && !changed {
-		err = db.unchanged(ctx)
-	}
-	return changed, err
+	changed, err := db.MarkTasksStarted(ctx, []StartReport{{ID: id, Attempt: attempt, WorkerID: workerID}})
+	return err == nil && changed[0], err
 }
 
 // TaskResult is returned by the terminal transitions: whether the task was
@@ -629,21 +617,11 @@ func (db *DB) finish(ctx context.Context, query string, args ...any) (TaskResult
 const finishColumns = `started_at = COALESCE(started_at, picked_at), worker_id = COALESCE(NULLIF($5::bigint, 0), worker_id)`
 
 func (db *DB) MarkTaskCompleted(ctx context.Context, id uuid.UUID, attempt int, workerID int64, output string, outputs StringMap) (TaskResult, error) {
-	query, args := db.fence(
-		`UPDATE tasks SET status = 'COMPLETED', completed_at = NOW(), output = $2, outputs = $3, error_message = NULL,
-		     `+finishColumns+`
-		 WHERE id = $1 AND `+dispatchedCondition+` AND attempt = $4 `+fenceMarker+`
-		 RETURNING workflow_id, agent_run_id, status`,
-		id, output, outputs, attempt, workerID,
-	)
-	r, err := db.finish(ctx, query, args...)
-	if err == nil && !r.Updated {
-		err = db.unchanged(ctx)
-	}
+	r, err := db.MarkTasksCompleted(ctx, []CompleteReport{{ID: id, Attempt: attempt, WorkerID: workerID, Output: output, Outputs: outputs}})
 	if err != nil {
-		return r, fmt.Errorf("failed to mark task completed: %w", err)
+		return TaskResult{}, err
 	}
-	return r, nil
+	return r[0], nil
 }
 
 // MarkTaskFailed ends a task whose attempt failed: FAILED, or CANCELLED if

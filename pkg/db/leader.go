@@ -156,8 +156,8 @@ func (db *DB) WithFencedTx(ctx context.Context, epoch int64, fn func(tx *DB) err
 
 // Fenced returns a handle whose writes only apply while epoch is the current
 // leader epoch. Transactions check it once up front (WithTx). The hot
-// single-statement task transitions (PickTasks, MarkTaskStarted,
-// MarkTaskCompleted) instead carry the check inside the statement, which
+// single-statement task transitions (PickTasks, MarkTasksStarted,
+// MarkTasksCompleted) instead carry the check inside the statement, which
 // saves three round trips: the statement takes the same share lock on the
 // leader row as a fenced transaction, so the new leader's epoch bump waits
 // for it just the same. When such a statement changes nothing, it returns

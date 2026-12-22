@@ -491,7 +491,7 @@ func (d *Definition) validateAction(a Action, where string, visible scope) error
 		}
 	}
 
-	switch a.typ() {
+	switch a.Kind() {
 	case TypeShell:
 		if strings.TrimSpace(a.Run) == "" {
 			add("'run' is required for shell steps")
@@ -589,7 +589,7 @@ func (d *Definition) validateAction(a Action, where string, visible scope) error
 		add("unknown type %q (want shell, http, container, k8s, llm, mcp, approval, signal or agent)", a.Type)
 	}
 	// Each type has its own settings, and only those.
-	if own, ok := typeSettings[a.typ()]; ok {
+	if own, ok := typeSettings[a.Kind()]; ok {
 		var others []string
 		for _, key := range a.settings() {
 			if key != own {
@@ -597,7 +597,7 @@ func (d *Definition) validateAction(a Action, where string, visible scope) error
 			}
 		}
 		if len(others) > 0 {
-			add("%s steps cannot have %s", a.typ(), strings.Join(others, ", "))
+			add("%s steps cannot have %s", a.Kind(), strings.Join(others, ", "))
 		}
 	}
 
@@ -634,11 +634,20 @@ func (a Action) settings() []string {
 	return keys
 }
 
-func (a Action) typ() string {
-	if a.Type == "" {
-		return TypeShell
+// Kind is the action's type. It needn't be written when the settings say it:
+// a step with only llm settings is an llm step.
+func (a Action) Kind() string {
+	if a.Type != "" {
+		return a.Type
 	}
-	return a.Type
+	if set := a.settings(); len(set) == 1 {
+		for typ, key := range typeSettings {
+			if key == set[0] {
+				return typ
+			}
+		}
+	}
+	return TypeShell
 }
 
 func (o Options) validate(where string) error {

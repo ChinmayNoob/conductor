@@ -142,28 +142,7 @@ func placeholderInputs(def *workflow.Definition) map[string]string {
 func stepType(def *workflow.Definition, name string) string {
 	for _, s := range def.Steps {
 		if s.Name == name {
-			if s.Type != "" {
-				return s.Type
-			}
-			switch {
-			case s.HTTP != nil:
-				return workflow.TypeHTTP
-			case s.Container != nil:
-				return workflow.TypeContainer
-			case s.K8s != nil:
-				return workflow.TypeK8s
-			case s.LLM != nil:
-				return workflow.TypeLLM
-			case s.MCP != nil:
-				return workflow.TypeMCP
-			case s.Approval != nil:
-				return workflow.TypeApproval
-			case s.Signal != nil:
-				return workflow.TypeSignal
-			case s.Agent != nil:
-				return workflow.TypeAgent
-			}
-			return workflow.TypeShell
+			return s.Kind()
 		}
 	}
 	return ""

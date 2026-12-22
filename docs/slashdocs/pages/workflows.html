@@ -62,7 +62,7 @@ conductorctl workflow start order_pipeline -input '{"order_id": "A1"}' -wait</co
         <tr><td><code>for_each</code></td><td>none</td><td>Run the step once per item of a list (see <a href="#for-each">below</a>)</td></tr>
         <tr><td><code>max_parallel</code></td><td>20</td><td>With <code>for_each</code>: how many items run at once</td></tr>
         <tr><td><code>max_failures</code></td><td>0</td><td>With <code>for_each</code>: how many items may fail before the step does</td></tr>
-        <tr><td><code>type</code></td><td><code>shell</code></td><td><code>shell</code>, <code>http</code>, <code>container</code>, <code>k8s</code>, <code>llm</code>, <code>mcp</code>, <code>approval</code>, <code>signal</code> or <code>agent</code></td></tr>
+        <tr><td><code>type</code></td><td>from the settings</td><td><code>shell</code>, <code>http</code>, <code>container</code>, <code>k8s</code>, <code>llm</code>, <code>mcp</code>, <code>approval</code>, <code>signal</code> or <code>agent</code>. A step with <code>llm</code> settings is an <code>llm</code> step, and so on; only an <code>approval</code> without settings has to say so</td></tr>
         <tr><td><code>run</code></td><td></td><td>The shell command (shell steps)</td></tr>
         <tr><td><code>http</code>, <code>container</code>, <code>k8s</code>, <code>llm</code>, <code>mcp</code>, <code>approval</code>, <code>signal</code>, <code>agent</code></td><td></td><td>The settings of that type, and only of that type (see <a href="{{link:task-types}}">task types</a>)</td></tr>
         <tr><td><code>env</code></td><td></td><td>Environment variables for the step; values may use expressions</td></tr>

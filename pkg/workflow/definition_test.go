@@ -327,3 +327,30 @@ func TestToolsNeedADescription(t *testing.T) {
 		t.Errorf("with one: %v, %v", d, err)
 	}
 }
+
+// The type needn't be written when the settings say it.
+func TestTypeFromSettings(t *testing.T) {
+	d, err := Parse([]byte(`
+name: w
+steps:
+  - {name: a, run: "true", compensate: {http: {url: "http://x"}}}
+  - {name: b, llm: {prompt: hi}}
+  - {name: c, approval: {message: "ok?"}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{TypeShell, TypeLLM, TypeApproval} {
+		spec, err := d.StepTask(d.Steps[i].Name, Context{})
+		if err != nil || spec.Type != want {
+			t.Errorf("step %s is %+v (%v), want %s", d.Steps[i].Name, spec, err, want)
+		}
+	}
+	undo, err := d.CompensationTask("a", Context{})
+	if err != nil || undo.Type != TypeHTTP {
+		t.Errorf("undoing a is %+v (%v), want http", undo, err)
+	}
+	if _, err := Parse([]byte("name: w\nsteps:\n  - {name: a, run: \"true\", llm: {prompt: hi}}\n")); err == nil {
+		t.Error("two kinds of settings without a type are accepted")
+	}
+}

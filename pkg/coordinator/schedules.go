@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/grpc/status"
 )
 
 // scheduleLoop fires due cron schedules, sleeping until the next one is due
@@ -85,7 +86,7 @@ func (s *Server) fireDueSchedules(ctx context.Context) {
 					if db.IsTransient(err) {
 						return err // nothing was wrong with the schedule: try them all again
 					}
-					runErr = err.Error()
+					runErr = status.Convert(err).Message()
 					log.Warn("Schedule failed to start its run", "error", err)
 				} else {
 					runID = &id

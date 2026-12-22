@@ -194,6 +194,47 @@ conductorctl workflow cancel RUN_ID               # cancel running steps, compen
 conductorctl workflow list -limit 20</code></pre>
     <p>A run started with an idempotency key (<code>-key</code>) is created once: starting it again with the same key returns the first run. The dashboard draws each run as a live diagram: green steps done, the failed step marked with its error, and compensation drawn back along the route.</p>
 
+    <h2 id="webhooks">Started by another service: webhooks</h2>
+    <p>A webhook starts a run for each event another service sends: a pull request on GitHub, a payment at Stripe, a sign-up in your own application.</p>
+<pre><code>conductorctl webhook create new-issues -provider github -workflow issue_triage \
+  -event issues.opened \
+  -input '{"repo": "${{ event.repository.full_name }}", "number": "${{ event.issue.number }}",
+           "title": "${{ event.issue.title }}", "body": "${{ event.issue.body }}"}'</code></pre>
+    <p>It prints an address, such as <code>https://conductor.example.com/hooks/default/new-issues</code>, and a secret. Give both to the sender; on GitHub, that is Settings, Webhooks, with the content type <code>application/json</code>. The secret isn't shown again. Stripe makes its own: add the endpoint there first, then create the webhook with <code>-secret whsec_…</code>, or put it in <code>CONDUCTOR_WEBHOOK_SECRET</code> to keep it out of your shell's history.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Provider</th><th>How it signs</th><th>The event's type</th><th>What tells a repeated delivery</th></tr></thead>
+      <tbody>
+        <tr><td><code>github</code></td><td><code>X-Hub-Signature-256</code></td><td>The event and its action: <code>pull_request.opened</code>, <code>push</code></td><td><code>X-GitHub-Delivery</code></td></tr>
+        <tr><td><code>stripe</code></td><td><code>Stripe-Signature</code>, at most five minutes old</td><td><code>type</code>: <code>invoice.paid</code></td><td><code>id</code></td></tr>
+        <tr><td><code>standard</code></td><td><a href="https://www.standardwebhooks.com">Standard Webhooks</a>, at most five minutes old. Many services follow it, and there are libraries for sending it from your own</td><td><code>type</code>, if there is one</td><td><code>webhook-id</code></td></tr>
+      </tbody>
+    </table></div>
+    <h3 id="webhook-input">From the event to the input</h3>
+    <p>The run's input is written with these expressions. They exist only here: steps see inputs, not events.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Expression</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td><code>${{ event.pull_request.title }}</code></td><td>A field of the payload, at any depth; <code>event.commits.0.id</code> for the first of a list</td></tr>
+        <tr><td><code>${{ event }}</code></td><td>The whole payload, as JSON. Without <code>-input</code>, the run gets this as its input <code>event</code></td></tr>
+        <tr><td><code>${{ event_type }}</code>, <code>${{ event_id }}</code></td><td>The event's type, and the sender's ID for it</td></tr>
+      </tbody>
+    </table></div>
+    <p>When the payload lacks a field, that input is left out: the workflow's default applies, or the event is recorded as failed if the input is required. Creating a webhook checks that the workflow has these inputs and that none it requires is missing.</p>
+    <h3 id="webhook-filters">Which events</h3>
+    <p><code>-event pull_request.opened</code> waits for that type, and <code>-event pull_request</code> for all below it; repeat it for more. <code>-match pull_request.base.ref=main</code> also wants a field to have a value. Other events are noted as <code>IGNORED</code>, with the reason. GitHub's <code>ping</code> never starts a run.</p>
+    <h3 id="webhook-delivery">Once per event, and none lost</h3>
+    <p>The API stores an event before it answers the sender with 202, and the leader starts its run in the same transaction that marks the event as started. So:</p>
+    <ul>
+      <li>An event that arrives while no coordinator is up isn't lost. Its run starts when one is back.</li>
+      <li>An event that is delivered twice starts one run; the second time is answered with 200 and the first run's ID.</li>
+      <li>An event that failed or was ignored can be delivered again after you fix the cause (GitHub's <em>Redeliver</em> button), and counts this time.</li>
+    </ul>
+<pre><code>conductorctl webhook events new-issues            # the latest ones: STARTED, FAILED or IGNORED, and why
+conductorctl webhook event new-issues EVENT_ID    # one with its payload
+conductorctl webhook replay new-issues EVENT_ID   # start its run again, whatever became of it
+conductorctl webhook send new-issues -event issues.opened -f payload.json   # try it without the sender</code></pre>
+    <p>The last 100 events of each webhook are kept, and the last 100 it ignored. The dashboard's Webhooks page shows them too.</p>
+
     <h2 id="validation">Validation rules</h2>
     <ul>
       <li>Step names are unique; every <code>depends_on</code> names an existing step, listed once.</li>

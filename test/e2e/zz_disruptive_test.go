@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -206,5 +207,40 @@ func TestPartitionedWorkerIsFenced(t *testing.T) {
 	}
 	if !strings.Contains(task.Output, "attempt=2") {
 		t.Fatalf("output %q: the stale attempt's report was accepted", task.Output)
+	}
+}
+
+// A webhook event that arrives while no coordinator is up is accepted, and
+// its run starts once there is one.
+func TestWebhookEventSurvivesTheCoordinatorsBeingDown(t *testing.T) {
+	c := newClient(t)
+	ctx := ctxTimeout(t, 3*time.Minute)
+	name := uniqueName("hook")
+	applyDefinition(t, c, fmt.Sprintf("name: %s\ninputs:\n  n: {required: true}\nsteps:\n  - {name: s, run: 'echo \"$INPUT_N\"'}\n", name))
+	w, err := c.CreateWebhook(ctx, client.WebhookRequest{Name: name, Provider: "standard", Workflow: name,
+		Input: map[string]any{"n": "${{ event.n }}"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.DeleteWebhook(ctxTimeout(t, 10*time.Second), name) })
+
+	var e client.WebhookEvent
+	t.Run("down", func(t *testing.T) { // they are back when this ends
+		for _, id := range plat.instances(t, "coordinator") {
+			plat.restoreLater(t, id)
+			plat.kill(t, id)
+		}
+		var code int
+		code, e = post(t, w, w.Secret, "msg-1", "", `{"n":41}`)
+		if code != http.StatusAccepted || e.Status != "PENDING" {
+			t.Fatalf("with no coordinator: %d %+v", code, e)
+		}
+	})
+	done := settled(t, c, name, e.ID)
+	if done.Status != "STARTED" {
+		t.Fatalf("event: %+v", done)
+	}
+	if run := waitWorkflow(t, c, done.WorkflowID, time.Minute); run.Status != "COMPLETED" {
+		t.Fatalf("run: %s %s", run.Status, run.ErrorMessage)
 	}
 }

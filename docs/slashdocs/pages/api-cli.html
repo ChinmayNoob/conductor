@@ -58,7 +58,7 @@ curl -s -H "Authorization: Bearer $CONDUCTOR_API_KEY" \
       </tbody>
     </table></div>
 
-    <h2 id="schedules">Schedules, queues and the assistant</h2>
+    <h2 id="schedules">Schedules, webhooks, queues and the assistant</h2>
     <div class="table-wrap"><table>
       <thead><tr><th>Route</th><th>Does</th></tr></thead>
       <tbody>
@@ -66,6 +66,10 @@ curl -s -H "Authorization: Bearer $CONDUCTOR_API_KEY" \
         <tr><td><code>PUT /v1/schedules/{name}</code></td><td>Create or replace; keeps the run history, and the next run unless the timing changed</td></tr>
         <tr><td><code>GET /v1/schedules</code>, <code>GET</code>/<code>DELETE /v1/schedules/{name}</code></td><td>List, read (with the next three run times), delete</td></tr>
         <tr><td><code>POST /v1/schedules/{name}/pause</code>, <code>/resume</code>, <code>/trigger</code></td><td>Pause, resume from now, fire now</td></tr>
+        <tr><td><code>POST /v1/webhooks</code></td><td>Create: <code>name</code>, <code>provider</code>, <code>workflow</code>, <code>input</code>, <code>events</code>, <code>match</code>, <code>secret</code>. Returns the <code>path</code> for the sender and, once, a secret it made (see <a href="{{link:workflows#webhooks}}">webhooks</a>)</td></tr>
+        <tr><td><code>GET /v1/webhooks</code>, <code>GET</code>/<code>PUT</code>/<code>DELETE /v1/webhooks/{name}</code>, <code>POST …/pause</code>, <code>/resume</code></td><td>List, read, replace the settings (the secret stays if left out), delete, pause</td></tr>
+        <tr><td><code>GET /v1/webhooks/{name}/events</code>, <code>GET …/events/{id}</code>, <code>POST …/events/{id}/replay</code></td><td>What it received, one with its payload, start its run again</td></tr>
+        <tr><td><code>POST /hooks/{namespace}/{name}</code></td><td>Where the sender posts. No API key: the signature is checked</td></tr>
         <tr><td><code>GET /v1/queues</code>, <code>PUT</code>/<code>DELETE /v1/queues/{name}</code></td><td>Queues with live counts; set or clear limits and pause</td></tr>
         <tr><td><code>POST /v1/ai/ask</code>, <code>POST /v1/ai/workflow</code></td><td>Ask the assistant; draft a workflow (needs <code>ai_assist</code>)</td></tr>
       </tbody>
@@ -117,6 +121,15 @@ conductorctl schedule create NAME -cron "*/5 * * * *" [-tz Asia/Kolkata] [-misfi
 conductorctl schedule list
 conductorctl schedule get|delete|pause|resume|trigger NAME
 
+# webhooks
+conductorctl webhook create|update NAME -provider github|stripe|standard -workflow NAME
+                         [-input JSON] [-event TYPE] [-match payload.field=value] [-secret S]
+conductorctl webhook list
+conductorctl webhook get|delete|pause|resume NAME
+conductorctl webhook events NAME [-limit N]
+conductorctl webhook event|replay NAME EVENT_ID
+conductorctl webhook send NAME -event TYPE [-f payload.json] [-secret S]
+
 # assistant (needs a model and ai_assist on the namespace)
 conductorctl ai workflow "describe it" [-save]
 conductorctl ai ask "question"
@@ -164,6 +177,6 @@ teamA := c.WithNamespace("team-a")</code></pre>
       <li><strong>Overview:</strong> waiting and running work, the last hour's outcomes, queues, recent failures, active runs.</li>
       <li><strong>Tasks</strong> and a task's page: search and filter, every attempt, live output, outputs, the assistant's explanation of a failure.</li>
       <li><strong>Workflow runs:</strong> a live diagram of the run; the failed step, why, and what was compensated, in one banner; approvals and signals; agent conversations and model spend.</li>
-      <li><strong>Approvals, workers, schedules, queues, the dead-letter queue</strong>, and an <strong>assistant</strong> page for questions and drafted workflows.</li>
+      <li><strong>Approvals, workers, schedules, webhooks with what they received, queues, the dead-letter queue</strong>, and an <strong>assistant</strong> page for questions and drafted workflows.</li>
     </ul>
-    <p>Actions: cancel tasks and runs, requeue from the dead-letter queue, pause or resume queues and schedules, run a schedule now, approve or reject, send a signal.</p>
+    <p>Actions: cancel tasks and runs, requeue from the dead-letter queue, pause or resume queues, schedules and webhooks, run a schedule now, replay a webhook's event, approve or reject, send a signal.</p>

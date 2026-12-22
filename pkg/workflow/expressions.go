@@ -75,6 +75,7 @@ type Context struct {
 	Inputs     map[string]string
 	Outputs    map[string]map[string]string // step -> key -> value
 	Item       *Item                        // in a step with for_each
+	Event      *Event                       // in the input of a run it starts
 }
 
 // Resolve replaces every expression in s with its value.
@@ -94,6 +95,12 @@ func (c Context) Resolve(s string) (string, error) {
 func (c Context) lookup(ref string) (string, error) {
 	parts := strings.Split(ref, ".")
 	switch {
+	case c.Event != nil && isEventRef(ref):
+		v, ok := c.Event.value(ref)
+		if !ok {
+			return "", fmt.Errorf("the event has no %q", strings.TrimPrefix(ref, "event."))
+		}
+		return valueText(v), nil
 	case c.Item != nil && ref == "item_index":
 		return strconv.Itoa(c.Item.Index), nil
 	case c.Item != nil && parts[0] == "item":
@@ -248,7 +255,7 @@ func (d *Definition) resolve(s *Step, a Action, ownOutputs map[string]string, c 
 	}
 
 	spec := &TaskSpec{
-		Type:       a.typ(),
+		Type:       a.Kind(),
 		Env:        env,
 		Retries:    2,
 		RetryDelay: 5 * time.Second,

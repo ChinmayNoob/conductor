@@ -122,6 +122,9 @@ stateDiagram-v2
     <h2 id="schedules">How schedules fire</h2>
     <p>Schedules live in Postgres with their next run time. The leader claims due schedules with <code>FOR UPDATE SKIP LOCKED</code>, starts the task or workflow, and records the next run in the same transaction, so a run time fires at most once even across restarts and failovers. When the leader was down at a run time, the schedule's misfire policy decides: <code>skip</code> it, <code>run_once</code> to catch up with a single run, or <code>catch_up</code> on every missed slot.</p>
 
+    <h2 id="webhooks">How webhook events start runs</h2>
+    <p>The API checks an event's signature, stores it in <code>webhook_deliveries</code> and answers the sender; a trigger sends a <code>NOTIFY</code>, and the leader starts the runs of stored events, each in the transaction that marks its event as started. The API needs no leader for its part. That matters because not every sender tries again: GitHub delivers an event once. A unique key on the sender's delivery ID, and an idempotency key on the run, make a repeated delivery harmless.</p>
+
     <h2 id="data">What Postgres holds</h2>
     <div class="table-wrap"><table>
       <thead><tr><th>Table</th><th>Holds</th></tr></thead>
@@ -131,6 +134,7 @@ stateDiagram-v2
         <tr><td><code>workflow_definitions</code></td><td>Versioned definitions, per namespace</td></tr>
         <tr><td><code>workflows</code>, <code>workflow_steps</code></td><td>Runs with their definition snapshot, and per-step status, task, outputs and waits</td></tr>
         <tr><td><code>schedules</code></td><td>Cron, time zone, misfire policy, target, next and last run</td></tr>
+        <tr><td><code>webhooks</code>, <code>webhook_deliveries</code></td><td>Who may send events, their secrets, and the latest events with their payloads</td></tr>
         <tr><td><code>queues</code>, <code>namespaces</code></td><td>Limits and quotas</td></tr>
         <tr><td><code>api_keys</code></td><td>SHA-256 hashes of keys, their namespace and whether they are admin</td></tr>
         <tr><td><code>workers</code>, <code>coordinator_leader</code></td><td>Workers as last reported; the leader, its epoch and heartbeat</td></tr>

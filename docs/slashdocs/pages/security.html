@@ -20,6 +20,14 @@ conductorctl apikey list
 conductorctl apikey revoke KEY_ID</code></pre>
     <p>The dashboard signs in with a key and acts with exactly its permissions. Components warn at startup while they use the development defaults (<code>insecure-dev-…</code>).</p>
 
+    <h2 id="webhooks">Webhooks</h2>
+    <p>A webhook's address needs no API key. Each request must be signed with the webhook's secret, over the exact body, and is compared in constant time; Stripe's and Standard Webhooks' signatures are also refused when they are more than five minutes old. A request that fails the check is answered with 401, starts nothing and stores nothing but the time and the reason.</p>
+    <ul>
+      <li><strong>The secret is stored as it is</strong>, unlike API keys: checking a signature needs it. The API never returns it again, but a copy of the database contains it. Whoever has it can start that webhook's workflow, with input of their choice, and nothing else.</li>
+      <li><strong>A signed event can still carry hostile text</strong>: anyone can open an issue on a public repository. Its fields become inputs, which never become shell code (<a href="#injection">below</a>). In a model's prompt they can still mislead the model, so give an agent that reads them no tool you wouldn't give a stranger, or put an <code>approval</code> step in front.</li>
+      <li>Payloads are kept with the event, for anyone with a key for the namespace to see.</li>
+    </ul>
+
     <h2 id="namespaces">Namespaces and quotas</h2>
     <p>A non-admin key sees and touches only its own namespace: its tasks, definitions, runs, schedules and queues. Quotas (<code>max_pending_tasks</code>, <code>max_concurrency</code>, daily model tokens and cost) stop one team from starving or bankrupting another. See <a href="{{link:concepts#namespaces}}">namespaces</a>.</p>
 
@@ -52,7 +60,7 @@ conductorctl apikey revoke KEY_ID</code></pre>
 
     <h2 id="secrets">Secrets</h2>
     <ul>
-      <li><strong>Conductor's own</strong> (cluster token, admin key, database password, TLS keys, model keys) live in the environment or Kubernetes Secrets, never in the database or in task definitions.</li>
+      <li><strong>Conductor's own</strong> (cluster token, admin key, database password, TLS keys, model keys) live in the environment or Kubernetes Secrets, never in the database or in task definitions. A <a href="#webhooks">webhook's secret</a> is the exception.</li>
       <li><strong>Your tasks' secrets:</strong> don't put them in task <code>env</code> or workflow definitions, which are stored in Postgres and visible to anyone with a key for the namespace. Give the worker pool the secret (a Kubernetes Secret through <code>extraEnv</code>) and allow it through with <code>passEnv</code>; or have tasks fetch it from a secret manager with their own identity.</li>
       <li><strong>Output</strong> is stored as written. Avoid printing secrets; the operations assistant redacts before anything is sent to a model, but stored output isn't redacted.</li>
     </ul>

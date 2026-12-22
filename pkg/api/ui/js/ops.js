@@ -34,6 +34,79 @@ export function approvals() {
   return { el, stop: poll(load, 4000) };
 }
 
+// --- webhooks: events from other services ----------------------------------------------
+
+const EVENT_LAMPS = { STARTED: "green", PENDING: "amber", FAILED: "red" };
+const eventStatus = (e) => h("span", { class: "status", title: e.reason || null },
+  h("span", { class: "lamp " + (EVENT_LAMPS[e.status] || "") }), e.status);
+
+const waitsFor = (w) => [
+  w.events.length ? w.events.join(", ") : "everything",
+  ...Object.entries(w.match || {}).map(([k, v]) => `${k} = ${v}`),
+].join(" · ");
+
+export function webhooks() {
+  const list = h("div", {});
+  const load = async () => {
+    const rows = await get("/webhooks");
+    replace(list, table([
+      { label: "Webhook", cell: (w) => h("a", { class: "mono", href: "#/webhooks/" + encodeURIComponent(w.name) }, w.name) },
+      { label: "From", cell: (w) => w.provider },
+      { label: "Waits for", cls: "cmd", cell: (w) => h("span", { class: "mono soft" }, waitsFor(w)) },
+      { label: "Starts", cell: (w) => w.workflow },
+      { label: "State", cell: (w) => h("span", { class: "status" }, h("span", { class: "lamp " + (w.enabled ? "green" : "") }), w.enabled ? "ON" : "PAUSED") },
+      { label: "Last event", cell: (w) => w.last_event ? [eventStatus(w.last_event), " ", h("span", { class: "faint" }, ago(w.last_event.received_at))] : h("span", { class: "faint" }, "never") },
+    ], rows, { empty: "No webhooks. Create one with conductorctl webhook create." }));
+  };
+  return { el: page("Webhooks", "Events from other services", null, panel(null, list)), stop: poll(load, 5000) };
+}
+
+export function webhook([name]) {
+  const path = "/webhooks/" + encodeURIComponent(name);
+  const gap = { style: "margin-top:16px" };
+  const facts = h("div", {}), events = h("div", {}), payload = h("div", gap);
+  let shown = null;
+
+  const show = async (e) => {
+    shown = e.id;
+    const full = await get(`${path}/events/${e.id}`);
+    if (shown !== e.id) return; // another was clicked meanwhile
+    replace(payload, panel("Payload of " + (full.event || "the event"),
+      h("pre", { class: "console yaml" }, JSON.stringify(full.payload, null, 2))));
+  };
+  const load = async () => {
+    const [w, rows] = await Promise.all([get(path), get(path + "/events?limit=100")]);
+    replace(facts,
+      w.last_rejected_at && Date.now() - new Date(w.last_rejected_at) < 86400e3 && h("div", { class: "banner red" }, h("span", { class: "lamp red" }),
+        h("div", {}, h("span", { class: "title" }, "A request was turned away " + ago(w.last_rejected_at)), w.last_rejection)),
+      panel("Settings", h("dl", { class: "facts" },
+        [["Address", location.origin + w.path], ["Signed by", w.provider], ["Waits for", waitsFor(w)],
+          ["Starts", w.workflow + (w.version ? ` v${w.version}` : "")], ["With the input", JSON.stringify(w.input)]]
+          .map(([k, v]) => h("div", { class: "wide" }, h("dt", {}, k), h("dd", {}, h("code", {}, v))))),
+        h("div", { class: "actions-row", style: "margin-top:12px" }, button(w.enabled ? "Pause" : "Resume", async () => {
+          await api("POST", `${path}/${w.enabled ? "pause" : "resume"}`);
+          toast(w.enabled ? "Paused: new events are ignored" : "Resumed");
+          load();
+        }, "small"))));
+    replace(events, table([
+      { label: "Received", cell: (e) => h("span", { class: "faint" }, ago(e.received_at)) },
+      { label: "Event", cell: (e) => h("span", { class: "mono" }, e.event || "–") },
+      { label: "Status", cell: eventStatus },
+      { label: "Run", cell: (e) => e.workflow_id ? h("a", { class: "mono", href: "#/workflows/" + e.workflow_id }, shortID(e.workflow_id)) : "–" },
+      { label: "Why", cls: "cmd", cell: (e) => h("span", { class: "mono soft", title: e.reason || null }, e.reason || "") },
+      { label: "", cell: (e) => h("div", { class: "actions" },
+        button("Payload", () => show(e), "small"),
+        button("Replay", async () => {
+          await api("POST", `${path}/events/${e.id}/replay`);
+          toast("Its run starts again");
+          load();
+        }, "small")) },
+    ], rows, { empty: "Nothing has arrived yet." }));
+  };
+  const el = page("Webhook", name, null, facts, h("div", gap, panel("Events", events)), payload);
+  return { el, stop: poll(load, 3000) };
+}
+
 // --- the assistant: ask the cluster, draft workflows ---------------------------------------
 
 function usageNote(u) {

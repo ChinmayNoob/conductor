@@ -114,6 +114,18 @@ func (s *Server) routes() []route {
 		{"POST /v1/schedules/{name}/resume", anyKey, s.handleResumeSchedule},
 		{"POST /v1/schedules/{name}/trigger", anyKey, s.handleTriggerSchedule},
 
+		{"POST /hooks/{namespace}/{name}", public, s.handleHook},
+		{"POST /v1/webhooks", anyKey, s.handleCreateWebhook},
+		{"GET /v1/webhooks", anyKey, s.handleListWebhooks},
+		{"GET /v1/webhooks/{name}", anyKey, s.handleGetWebhook},
+		{"PUT /v1/webhooks/{name}", anyKey, s.handleUpdateWebhook},
+		{"DELETE /v1/webhooks/{name}", anyKey, s.handleDeleteWebhook},
+		{"POST /v1/webhooks/{name}/pause", anyKey, s.handlePauseWebhook},
+		{"POST /v1/webhooks/{name}/resume", anyKey, s.handleResumeWebhook},
+		{"GET /v1/webhooks/{name}/events", anyKey, s.handleListWebhookEvents},
+		{"GET /v1/webhooks/{name}/events/{id}", anyKey, s.handleGetWebhookEvent},
+		{"POST /v1/webhooks/{name}/events/{id}/replay", anyKey, s.handleReplayWebhookEvent},
+
 		{"GET /v1/queues", anyKey, s.handleListQueues},
 		{"PUT /v1/queues/{name}", anyKey, s.handlePutQueue},
 		{"DELETE /v1/queues/{name}", anyKey, s.handleDeleteQueue},

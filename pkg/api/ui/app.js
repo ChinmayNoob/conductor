@@ -14,6 +14,8 @@ const ROUTES = [
   [/^\/assistant$/, ops.assistant, "assistant"],
   [/^\/dead-letter$/, views.deadLetter, "dead-letter"],
   [/^\/schedules$/, views.schedules, "schedules"],
+  [/^\/webhooks$/, ops.webhooks, "webhooks"],
+  [/^\/webhooks\/([\w-]+)$/, ops.webhook, "webhooks"],
   [/^\/workers$/, views.workers, "workers", true],
 ];
 
@@ -25,6 +27,7 @@ const NAV = [
   ["assistant", "#/assistant", "Assistant"],
   ["dead-letter", "#/dead-letter", "Dead letter"],
   ["schedules", "#/schedules", "Schedules"],
+  ["webhooks", "#/webhooks", "Webhooks"],
   ["workers", "#/workers", "Workers", true],
 ];
 

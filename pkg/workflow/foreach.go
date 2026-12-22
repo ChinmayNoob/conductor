@@ -91,8 +91,8 @@ func (d *Definition) validateForEach(s Step, steps map[string]bool) error {
 	if s.MaxFailures < 0 {
 		add("max_failures must not be negative")
 	}
-	if IsWait(s.typ()) {
-		add("%s steps cannot have for_each", s.typ())
+	if IsWait(s.Kind()) {
+		add("%s steps cannot have for_each", s.Kind())
 	}
 	return errors.Join(errs...)
 }
@@ -156,22 +156,32 @@ func (i *Item) lookup(path []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	v, found, ok := walk(v, path)
+	if !ok {
+		return "", fmt.Errorf("item %d has no %q", i.Index, strings.Join(path[:found+1], "."))
+	}
+	return valueText(v), nil
+}
+
+// walk follows a path into a JSON value: the names of fields, and positions
+// in lists. If it leads nowhere, ok is false and found is how much of the
+// path existed.
+func walk(v any, path []string) (_ any, found int, ok bool) {
 	for n, key := range path {
-		var ok bool
+		ok := false
 		switch parent := v.(type) {
 		case map[string]any:
 			v, ok = parent[key]
 		case []any:
-			var at int
-			if at, err = strconv.Atoi(key); err == nil && at >= 0 && at < len(parent) {
+			if at, err := strconv.Atoi(key); err == nil && at >= 0 && at < len(parent) {
 				v, ok = parent[at], true
 			}
 		}
 		if !ok {
-			return "", fmt.Errorf("item %d has no %q", i.Index, strings.Join(path[:n+1], "."))
+			return nil, n, false
 		}
 	}
-	return valueText(v), nil
+	return v, len(path), true
 }
 
 func (i *Item) decode() (v any, err error) {

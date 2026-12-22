@@ -7,7 +7,8 @@
 Run shell commands, HTTP calls and containers across a cluster of workers, with:
 - retries with exponential back-off, timeouts and cancellation
 - **DAG workflows** that undo completed steps when a later one fails (sagas)
-- **cron schedules**, queues with concurrency and rate limits, and label-based routing
+- **cron schedules**, and **webhooks** that start a workflow when something happens on GitHub, Stripe or elsewhere
+- queues with concurrency and rate limits, and label-based routing
 - namespaces with quotas
 - **AI steps**: model calls with token budgets, human approvals, and agents that survive a crash without repeating finished tool calls
 - a **web dashboard**, Prometheus metrics, OpenTelemetry tracing and live task output
@@ -166,7 +167,7 @@ conductorctl workflow cancel <id>                   # cancel running steps, comp
 - Steps take `retries`, `retry_delay`, `timeout`, `priority`, `queue` and `labels`, and `defaults:` sets them for every step.
 - Each run keeps a snapshot of the definition version it started with, so editing a workflow never affects runs in flight.
 
-Bundled examples: `trip_booking`, `trip_booking_fail`, `trip_booking_slow`, `order_pipeline`, `invoice_run` (one step per item of a list), `release_service` and `repo_guide` (an agent with MCP tools) (in [examples/workflows](examples/workflows)).
+Bundled examples: `trip_booking`, `trip_booking_fail`, `trip_booking_slow`, `order_pipeline`, `invoice_run` (one step per item of a list), `release_service`, `repo_guide` (an agent with MCP tools) and `issue_triage` (started by GitHub) (in [examples/workflows](examples/workflows)).
 
 ## AI steps
 
@@ -243,6 +244,18 @@ conductorctl schedule pause nightly-report
 
 Misfire policy (what happens to runs missed while the coordinator was down): `skip` (default), `run_once`, or `catch_up`. Each run time fires at most once, even across restarts.
 
+## Webhooks
+
+An event from another service starts a run. GitHub, Stripe and everything that follows [Standard Webhooks](https://www.standardwebhooks.com) are supported:
+
+```bash
+conductorctl webhook create new-issues -provider github -workflow issue_triage \
+  -event issues.opened \
+  -input '{"repo": "${{ event.repository.full_name }}", "number": "${{ event.issue.number }}", "title": "${{ event.issue.title }}"}'
+```
+
+It prints the address and the secret to give to the sender. Signatures are checked, an event delivered twice starts one run, and one that arrives while no coordinator is up is stored and starts late instead of never. `conductorctl webhook events new-issues` lists what arrived and what became of it, `webhook replay` starts a run again, and `webhook send` tries it all without the sender. See the [workflow reference](docs/slashdocs/pages/workflows.html).
+
 ## Queues, priorities and labels
 
 ```bash
@@ -273,6 +286,7 @@ Every `/v1` route needs `Authorization: Bearer <api key>`. Admin keys may add `X
 | Definitions | `PUT /v1/workflow-definitions` (YAML or JSON body) · `GET /v1/workflow-definitions` · `GET /v1/workflow-definitions/{name}?version=&format=yaml` |
 | Runs | `POST /v1/workflows` · `GET /v1/workflows` · `GET /v1/workflows/{id}` · `POST /v1/workflows/{id}/cancel` |
 | Schedules | `POST /v1/schedules` · `GET /v1/schedules` · `GET`/`DELETE /v1/schedules/{name}` · `POST /v1/schedules/{name}/{pause,resume,trigger}` |
+| Webhooks | `POST /v1/webhooks` · `GET /v1/webhooks` · `GET`/`PUT`/`DELETE /v1/webhooks/{name}` · `POST /v1/webhooks/{name}/{pause,resume}` · `GET /v1/webhooks/{name}/events` · `GET /v1/webhooks/{name}/events/{id}` · `POST /v1/webhooks/{name}/events/{id}/replay` · `POST /hooks/{namespace}/{name}` (for the sender: signed, no key) |
 | Queues | `GET /v1/queues` · `PUT`/`DELETE /v1/queues/{name}` |
 | Admin | `GET /v1/workers` · `GET /v1/cluster` · `POST`/`GET /v1/namespaces` · `PUT /v1/namespaces/{name}` · `POST`/`GET /v1/api-keys` · `DELETE /v1/api-keys/{id}` |
 | AI tools | `POST /mcp` (Model Context Protocol) |

@@ -160,6 +160,7 @@ type Server struct {
 	reconciling rounds
 	wake        chan struct{}
 	wakeSched   chan struct{}
+	wakeHooks   chan struct{}
 }
 
 // NewServer creates a coordinator. Call Run to campaign and, once elected,
@@ -173,6 +174,7 @@ func NewServer(database *db.DB, opts Options) *Server {
 		inFlight:  make(map[uuid.UUID]dispatchedTask),
 		wake:      make(chan struct{}, 1),
 		wakeSched: make(chan struct{}, 1),
+		wakeHooks: make(chan struct{}, 1),
 	}
 	s.writer.s = s
 	return s
@@ -356,6 +358,14 @@ func (s *Server) wakeDispatcher() {
 func (s *Server) wakeScheduler() {
 	select {
 	case s.wakeSched <- struct{}{}:
+	default:
+	}
+}
+
+// wakeWebhooks looks for stored webhook events now.
+func (s *Server) wakeWebhooks() {
+	select {
+	case s.wakeHooks <- struct{}{}:
 	default:
 	}
 }

@@ -742,6 +742,114 @@ func (c *Client) ScheduleAction(ctx context.Context, name, action string) (*Sche
 	return &s, err
 }
 
+// --- Webhooks ---
+
+// WebhookRequest makes another service's events start runs.
+type WebhookRequest struct {
+	Name     string            `json:"name"`
+	Provider string            `json:"provider"`         // github, stripe or standard
+	Secret   string            `json:"secret,omitempty"` // empty: the server makes one, or keeps the old one
+	Workflow string            `json:"workflow"`
+	Version  int               `json:"version,omitempty"`
+	Input    map[string]any    `json:"input,omitempty"`  // with ${{ event.* }} expressions
+	Events   []string          `json:"events,omitempty"` // empty: all
+	Match    map[string]string `json:"match,omitempty"`  // payload field -> its value
+	Enabled  *bool             `json:"enabled,omitempty"`
+}
+
+type Webhook struct {
+	ID             string            `json:"id"`
+	Name           string            `json:"name"`
+	Provider       string            `json:"provider"`
+	Path           string            `json:"path"` // where the sender posts, below the API's URL
+	Workflow       string            `json:"workflow"`
+	Version        int               `json:"version,omitempty"`
+	Input          json.RawMessage   `json:"input"`
+	Events         []string          `json:"events"`
+	Match          map[string]string `json:"match,omitempty"`
+	Enabled        bool              `json:"enabled"`
+	Secret         string            `json:"secret,omitempty"` // only from CreateWebhook, if the server made it
+	LastEvent      *WebhookEvent     `json:"last_event,omitempty"`
+	LastRejectedAt *time.Time        `json:"last_rejected_at,omitempty"`
+	LastRejection  string            `json:"last_rejection,omitempty"`
+	CreatedAt      time.Time         `json:"created_at"`
+	UpdatedAt      time.Time         `json:"updated_at"`
+}
+
+// WebhookEvent is an event a webhook received.
+type WebhookEvent struct {
+	ID         string          `json:"id"`
+	DeliveryID string          `json:"delivery_id"` // the sender's
+	Event      string          `json:"event"`
+	Status     string          `json:"status"` // PENDING, STARTED, FAILED or IGNORED
+	Reason     string          `json:"reason,omitempty"`
+	WorkflowID string          `json:"workflow_id,omitempty"`
+	ReceivedAt time.Time       `json:"received_at"`
+	Payload    json.RawMessage `json:"payload,omitempty"` // only from GetWebhookEvent
+}
+
+func (c *Client) CreateWebhook(ctx context.Context, req WebhookRequest) (*Webhook, error) {
+	var w Webhook
+	_, err := c.do(ctx, http.MethodPost, "/v1/webhooks", req, &w)
+	return &w, err
+}
+
+// UpdateWebhook replaces the settings of the webhook named in req.
+func (c *Client) UpdateWebhook(ctx context.Context, req WebhookRequest) (*Webhook, error) {
+	var w Webhook
+	_, err := c.do(ctx, http.MethodPut, "/v1/webhooks/"+url.PathEscape(req.Name), req, &w)
+	return &w, err
+}
+
+func (c *Client) ListWebhooks(ctx context.Context) ([]Webhook, error) {
+	var list []Webhook
+	_, err := c.do(ctx, http.MethodGet, "/v1/webhooks", nil, &list)
+	return list, err
+}
+
+func (c *Client) GetWebhook(ctx context.Context, name string) (*Webhook, error) {
+	var w Webhook
+	_, err := c.do(ctx, http.MethodGet, "/v1/webhooks/"+url.PathEscape(name), nil, &w)
+	return &w, err
+}
+
+func (c *Client) DeleteWebhook(ctx context.Context, name string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/webhooks/"+url.PathEscape(name), nil, nil)
+	return err
+}
+
+// WebhookAction is "pause" or "resume".
+func (c *Client) WebhookAction(ctx context.Context, name, action string) (*Webhook, error) {
+	var w Webhook
+	_, err := c.do(ctx, http.MethodPost, "/v1/webhooks/"+url.PathEscape(name)+"/"+action, nil, &w)
+	return &w, err
+}
+
+// ListWebhookEvents lists the latest events a webhook received, newest first.
+func (c *Client) ListWebhookEvents(ctx context.Context, name string, limit int) ([]WebhookEvent, error) {
+	path := "/v1/webhooks/" + url.PathEscape(name) + "/events"
+	if limit > 0 {
+		path += "?limit=" + strconv.Itoa(limit)
+	}
+	var list []WebhookEvent
+	_, err := c.do(ctx, http.MethodGet, path, nil, &list)
+	return list, err
+}
+
+func (c *Client) GetWebhookEvent(ctx context.Context, name, id string) (*WebhookEvent, error) {
+	var e WebhookEvent
+	_, err := c.do(ctx, http.MethodGet, "/v1/webhooks/"+url.PathEscape(name)+"/events/"+url.PathEscape(id), nil, &e)
+	return &e, err
+}
+
+// ReplayWebhookEvent starts another run for an event. It returns the new
+// event that stands for it.
+func (c *Client) ReplayWebhookEvent(ctx context.Context, name, id string) (*WebhookEvent, error) {
+	var e WebhookEvent
+	_, err := c.do(ctx, http.MethodPost, "/v1/webhooks/"+url.PathEscape(name)+"/events/"+url.PathEscape(id)+"/replay", nil, &e)
+	return &e, err
+}
+
 // --- Queues, workers, namespaces ---
 
 // LLMSpend is model usage summed over a workflow run.

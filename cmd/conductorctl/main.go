@@ -59,6 +59,16 @@ Schedules:
   schedule list
   schedule get|delete|pause|resume|trigger <name>
 
+Webhooks:
+  webhook create|update <name> -provider github|stripe|standard -workflow NAME
+                  [-input '{"pr": "${{ event.number }}"}'] [-event TYPE] [-match payload.field=value]
+                  [-secret S]  (or env CONDUCTOR_WEBHOOK_SECRET; made for you if omitted)
+  webhook list
+  webhook get|delete|pause|resume <name>
+  webhook events <name> [-limit N]   What it received, and what became of it
+  webhook event|replay <name> <id>   Show an event's payload; start its run again
+  webhook send <name> -event TYPE [-f payload.json]   Sign and send a test event
+
 AI assistant (needs a model, and ai_assist on the namespace):
   ai workflow "describe it" [-save]   Draft a workflow; -save asks before saving
   ai ask "question"            Ask about tasks, workflows, workers, spend
@@ -93,6 +103,7 @@ Global flags:
 
 type cli struct {
 	c      *client.Client
+	url    string
 	output string
 }
 
@@ -121,7 +132,7 @@ func main() {
 	if *ns != "" {
 		c = c.WithNamespace(*ns)
 	}
-	app := &cli{c: c, output: *output}
+	app := &cli{c: c, url: strings.TrimRight(*url, "/"), output: *output}
 	if err := app.run(ctx, args); err != nil {
 		fail(err)
 	}
@@ -211,6 +222,30 @@ func (a *cli) run(ctx context.Context, args []string) error {
 		return id(func(x string) error { return a.done(a.c.DeleteSchedule(ctx, x), "deleted schedule "+x) })
 	case "schedule pause", "schedule resume", "schedule trigger":
 		return id(func(x string) error { return a.printSchedule(a.c.ScheduleAction(ctx, x, sub)) })
+
+	case "webhook create", "webhook update":
+		return a.webhookSave(ctx, sub, rest)
+	case "webhook list":
+		return a.webhookList(ctx)
+	case "webhook get":
+		return id(func(x string) error { return a.printWebhook(a.c.GetWebhook(ctx, x)) })
+	case "webhook delete":
+		return id(func(x string) error { return a.done(a.c.DeleteWebhook(ctx, x), "deleted webhook "+x) })
+	case "webhook pause", "webhook resume":
+		return id(func(x string) error { return a.printWebhook(a.c.WebhookAction(ctx, x, sub)) })
+	case "webhook events":
+		return a.webhookEvents(ctx, rest)
+	case "webhook event", "webhook replay":
+		pos, _, err := positional(rest, 2, "webhook "+sub+" <name> <event ID>")
+		if err != nil {
+			return err
+		}
+		if sub == "replay" {
+			return a.printWebhookEvent(a.c.ReplayWebhookEvent(ctx, pos[0], pos[1]))
+		}
+		return a.printWebhookEvent(a.c.GetWebhookEvent(ctx, pos[0], pos[1]))
+	case "webhook send":
+		return a.webhookSend(ctx, rest)
 
 	case "queue list":
 		return a.queueList(ctx)

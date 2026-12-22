@@ -1,0 +1,12 @@
+{
+  "action": "opened",
+  "issue": {
+    "number": 42,
+    "title": "Checkout charges twice when I press the button \"quickly\"",
+    "body": "Two charges on my card, one order. Happens every time on a slow connection.",
+    "user": {"login": "octocat"},
+    "labels": []
+  },
+  "repository": {"full_name": "octo-org/shop", "default_branch": "main"},
+  "sender": {"login": "octocat"}
+}

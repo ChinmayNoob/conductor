@@ -115,5 +115,5 @@ conductorctl -n team-a task list</code></pre>
 
     <h2 id="workflows">Workflows, schedules and waits</h2>
     <p>A <strong>workflow definition</strong> is a named, versioned DAG of steps written in YAML. A <strong>workflow run</strong> executes one version with some inputs; each step becomes a task (or a wait). If a step fails for good, completed steps are <strong>compensated</strong>: their undo actions run in reverse order, like a saga. See the <a href="{{link:workflows}}">workflow reference</a>.</p>
-    <p>A <strong>schedule</strong> starts a task or a workflow on a cron expression in a time zone, once per slot, with a misfire policy for slots missed while Conductor was down.</p>
+    <p>A <strong>schedule</strong> starts a task or a workflow on a cron expression in a time zone, once per slot, with a misfire policy for slots missed while Conductor was down. A <strong>webhook</strong> starts a workflow for each signed event from another service, such as GitHub or Stripe (see <a href="{{link:workflows#webhooks}}">webhooks</a>).</p>
     <p><strong>Approval</strong> and <strong>signal</strong> steps pause a run until a person approves or rejects, or another system sends data, holding no worker meanwhile. <strong>Agent</strong> steps let a model call tools in a loop, each call a checkpointed task. See <a href="{{link:ai}}">AI features</a>.</p>

@@ -54,6 +54,7 @@ conductorctl workers           # every worker: address, labels, slots, running, 
         <tr><td><code>conductor_task_turnaround_seconds</code></td><td>leader</td><td>From dispatch to result</td></tr>
         <tr><td><code>conductor_workflows_finished_total{status}</code>, <code>conductor_workflow_compensations_total</code></td><td>leader</td><td>Runs by final status; compensations started</td></tr>
         <tr><td><code>conductor_schedule_runs_total</code></td><td>leader</td><td>Schedule runs started</td></tr>
+        <tr><td><code>conductor_pruned_total</code></td><td>leader</td><td>Tasks and runs deleted after the retention period, by kind</td></tr>
         <tr><td><code>conductor_llm_tokens_total{model,direction}</code>, <code>conductor_llm_cost_usd_total{model}</code></td><td>leader</td><td>Model usage and spend</td></tr>
         <tr><td><code>conductor_worker_slots</code>, <code>conductor_worker_tasks_running</code></td><td>workers</td><td>This worker's capacity and load</td></tr>
         <tr><td><code>conductor_worker_task_duration_seconds{type,result}</code></td><td>workers</td><td>How long tasks ran</td></tr>

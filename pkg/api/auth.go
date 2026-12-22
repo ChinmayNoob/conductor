@@ -92,8 +92,13 @@ type apiKeyJSON struct {
 	Admin     bool       `json:"admin"`
 	CreatedAt time.Time  `json:"created_at"`
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
-	// Key is only returned once, when the key is created.
-	Key string `json:"key,omitempty"`
+	Key       string     `json:"key,omitempty" doc:"The key itself. Only returned once, when it is created."`
+}
+
+type apiKeyRequest struct {
+	Name      string `json:"name"`
+	Admin     bool   `json:"admin,omitempty"`
+	Namespace string `json:"namespace,omitempty" doc:"default if omitted."`
 }
 
 func toAPIKeyJSON(k *db.APIKey) apiKeyJSON {
@@ -102,11 +107,7 @@ func toAPIKeyJSON(k *db.APIKey) apiKeyJSON {
 }
 
 func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Name      string `json:"name"`
-		Admin     bool   `json:"admin"`
-		Namespace string `json:"namespace"`
-	}
+	var req apiKeyRequest
 	if !s.decode(w, r, &req) {
 		return
 	}
@@ -182,12 +183,12 @@ type namespaceJSON struct {
 }
 
 type namespaceRequest struct {
-	Name               string   `json:"name"`
-	MaxPendingTasks    *int     `json:"max_pending_tasks"`
-	MaxConcurrency     *int     `json:"max_concurrency"`
-	MaxLLMTokensPerDay *int64   `json:"max_llm_tokens_per_day"`
-	MaxLLMCostPerDay   *float64 `json:"max_llm_cost_per_day"`
-	AIAssist           bool     `json:"ai_assist"`
+	Name               string   `json:"name,omitempty" doc:"Required for POST; for PUT it is in the URL."`
+	MaxPendingTasks    *int     `json:"max_pending_tasks,omitempty" doc:"Null is unlimited, as for the other limits."`
+	MaxConcurrency     *int     `json:"max_concurrency,omitempty"`
+	MaxLLMTokensPerDay *int64   `json:"max_llm_tokens_per_day,omitempty"`
+	MaxLLMCostPerDay   *float64 `json:"max_llm_cost_per_day,omitempty" doc:"In US dollars."`
+	AIAssist           bool     `json:"ai_assist,omitempty" doc:"Let the operations assistant send redacted task output to the configured model."`
 }
 
 func (q namespaceRequest) validate() error {

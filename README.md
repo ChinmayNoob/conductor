@@ -252,7 +252,9 @@ Every `/v1` route needs `Authorization: Bearer <api key>`. Admin keys may add `X
 | Schedules | `POST /v1/schedules` · `GET /v1/schedules` · `GET`/`DELETE /v1/schedules/{name}` · `POST /v1/schedules/{name}/{pause,resume,trigger}` |
 | Queues | `GET /v1/queues` · `PUT`/`DELETE /v1/queues/{name}` |
 | Admin | `GET /v1/workers` · `GET /v1/cluster` · `POST`/`GET /v1/namespaces` · `PUT /v1/namespaces/{name}` · `POST`/`GET /v1/api-keys` · `DELETE /v1/api-keys/{id}` |
-| Health | `GET /health` (no auth) |
+| Service | `GET /health` · `GET /openapi.json` (no auth) |
+
+The whole API is described in OpenAPI 3.0: the server has it at `/openapi.json` (no key needed), and [`docs/openapi.json`](docs/openapi.json) is the same file. Use it to generate a client for another language or to browse the API in a tool such as Swagger UI or Postman.
 
 The Go SDK in [`pkg/client`](pkg/client) covers all of it:
 

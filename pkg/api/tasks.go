@@ -16,11 +16,10 @@ import (
 
 type createTaskRequest struct {
 	task.Template
-	// Data is the older name for Command.
-	Data           string `json:"data,omitempty"`
-	DelaySeconds   int    `json:"delay_seconds,omitempty"`
-	ScheduledAt    int64  `json:"scheduled_at,omitempty"` // Unix seconds
-	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	Data           string `json:"data,omitempty" doc:"The older name for command."`
+	DelaySeconds   int    `json:"delay_seconds,omitempty" doc:"Run this many seconds from now. Not with scheduled_at."`
+	ScheduledAt    int64  `json:"scheduled_at,omitempty" doc:"Run at this time, in Unix seconds."`
+	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Submitting again with the same key returns the first task instead of creating another."`
 }
 
 type taskJSON struct {
@@ -175,6 +174,12 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	s.listTasks(w, r, f)
 }
 
+type timelinePointJSON struct {
+	Minute time.Time     `json:"minute"`
+	Status db.TaskStatus `json:"status"`
+	Count  int           `json:"count"`
+}
+
 // handleTimeline counts tasks created per minute over the last hour (or
 // ?minutes=N, up to a day), by their current status.
 func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
@@ -192,14 +197,9 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "Failed to build timeline", err)
 		return
 	}
-	type point struct {
-		Minute time.Time     `json:"minute"`
-		Status db.TaskStatus `json:"status"`
-		Count  int           `json:"count"`
-	}
-	out := make([]point, 0, len(points))
+	out := make([]timelinePointJSON, 0, len(points))
 	for _, p := range points {
-		out = append(out, point{p.Minute, p.Status, p.Count})
+		out = append(out, timelinePointJSON{p.Minute, p.Status, p.Count})
 	}
 	writeJSON(w, http.StatusOK, out)
 }

@@ -192,13 +192,15 @@ func toWorkflowJSON(wf *db.Workflow, steps []*db.StepState) workflowJSON {
 	return out
 }
 
+type createWorkflowRequest struct {
+	Workflow       string          `json:"workflow" doc:"The definition's name."`
+	Version        int             `json:"version,omitempty" doc:"The definition's version; the latest if omitted."`
+	Input          json.RawMessage `json:"input,omitempty" doc:"An object with the workflow's inputs."`
+	IdempotencyKey string          `json:"idempotency_key,omitempty" doc:"Starting again with the same key returns the first run instead of starting another."`
+}
+
 func (s *Server) handleCreateWorkflow(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Workflow       string          `json:"workflow"`
-		Version        int             `json:"version,omitempty"`
-		Input          json.RawMessage `json:"input,omitempty"`
-		IdempotencyKey string          `json:"idempotency_key,omitempty"`
-	}
+	var req createWorkflowRequest
 	if !s.decode(w, r, &req) {
 		return
 	}
@@ -308,12 +310,14 @@ func waitOf(st *db.StepState) *waitJSON {
 		Waiting: st.Status == db.StepStatus("RUNNING") && st.TaskStatus == "", DecidedBy: st.DecidedBy}
 }
 
+type decisionRequest struct {
+	Comment string `json:"comment,omitempty"`
+}
+
 // handleDecideStep approves or rejects a waiting approval step.
 func (s *Server) handleDecideStep(approve bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Comment string `json:"comment"`
-		}
+		var req decisionRequest
 		if r.ContentLength != 0 && !s.decode(w, r, &req) {
 			return
 		}
@@ -351,7 +355,21 @@ func (s *Server) handleSignal(w http.ResponseWriter, r *http.Request) {
 	if !resp.Delivered {
 		code = http.StatusAccepted // kept until a step waits for it
 	}
-	writeJSON(w, code, map[string]bool{"delivered": resp.Delivered})
+	writeJSON(w, code, signalJSON{Delivered: resp.Delivered})
+}
+
+type signalJSON struct {
+	Delivered bool `json:"delivered" doc:"Whether a step was waiting for the signal; otherwise it is kept for one."`
+}
+
+type approvalJSON struct {
+	WorkflowID uuid.UUID  `json:"workflow_id"`
+	Workflow   string     `json:"workflow"`
+	Step       string     `json:"step"`
+	Message    string     `json:"message"`
+	Deadline   *time.Time `json:"deadline,omitempty"`
+	OnTimeout  string     `json:"on_timeout,omitempty"`
+	Since      time.Time  `json:"since"`
 }
 
 // handleListApprovals lists approval steps waiting in the namespace.
@@ -360,15 +378,6 @@ func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.internalError(w, "Failed to list approvals", err)
 		return
-	}
-	type approvalJSON struct {
-		WorkflowID uuid.UUID  `json:"workflow_id"`
-		Workflow   string     `json:"workflow"`
-		Step       string     `json:"step"`
-		Message    string     `json:"message"`
-		Deadline   *time.Time `json:"deadline,omitempty"`
-		OnTimeout  string     `json:"on_timeout,omitempty"`
-		Since      time.Time  `json:"since"`
 	}
 	out := make([]approvalJSON, 0, len(list))
 	for _, a := range list {
@@ -386,6 +395,34 @@ func keyName(r *http.Request) string {
 		return k.Name
 	}
 	return ""
+}
+
+type agentRunJSON struct {
+	ID         uuid.UUID       `json:"id"`
+	WorkflowID uuid.UUID       `json:"workflow_id"`
+	Status     string          `json:"status"`
+	Turn       int             `json:"turn"`
+	Phase      string          `json:"phase" doc:"think (a model call) or act (tool calls)."`
+	ToolCalls  int             `json:"tool_calls"`
+	Answer     string          `json:"answer"`
+	Error      string          `json:"error"`
+	Deadline   *time.Time      `json:"deadline"`
+	Messages   json.RawMessage `json:"messages" doc:"The conversation so far."`
+	Tasks      []agentCallJSON `json:"tasks"`
+	Spend      spendJSON       `json:"llm_spend"`
+	CreatedAt  time.Time       `json:"created_at"`
+	UpdatedAt  time.Time       `json:"updated_at"`
+}
+
+// agentCallJSON is one model or tool call: a task.
+type agentCallJSON struct {
+	TaskID     uuid.UUID     `json:"task_id"`
+	Turn       int           `json:"turn"`
+	Role       string        `json:"role" doc:"llm or tool."`
+	ToolCallID string        `json:"tool_call_id,omitempty"`
+	Command    string        `json:"command"`
+	Status     db.TaskStatus `json:"status"`
+	Attempt    int           `json:"attempt"`
 }
 
 // handleGetAgentRun shows an agent run: its progress, the conversation, and
@@ -415,24 +452,15 @@ func (s *Server) handleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "Failed to sum agent spend", err)
 		return
 	}
-	type callJSON struct {
-		TaskID     uuid.UUID     `json:"task_id"`
-		Turn       int           `json:"turn"`
-		Role       string        `json:"role"` // llm or tool
-		ToolCallID string        `json:"tool_call_id,omitempty"`
-		Command    string        `json:"command"`
-		Status     db.TaskStatus `json:"status"`
-		Attempt    int           `json:"attempt"`
-	}
-	calls := make([]callJSON, 0, len(tasks))
+	calls := make([]agentCallJSON, 0, len(tasks))
 	for _, t := range tasks {
-		calls = append(calls, callJSON{TaskID: t.ID, Turn: t.AgentTurn, Role: t.AgentRole, ToolCallID: t.ToolCallID,
+		calls = append(calls, agentCallJSON{TaskID: t.ID, Turn: t.AgentTurn, Role: t.AgentRole, ToolCallID: t.ToolCallID,
 			Command: t.Data, Status: t.Status, Attempt: t.Attempt})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id": run.ID, "workflow_id": run.WorkflowID, "status": run.Status, "turn": run.Turn, "phase": run.Phase,
-		"tool_calls": run.ToolCalls, "answer": run.Answer, "error": run.Error, "deadline": run.Deadline,
-		"messages": run.Messages, "tasks": calls, "llm_spend": spendJSON{Tokens: spend.Tokens, CostUSD: spend.CostUSD},
-		"created_at": run.CreatedAt, "updated_at": run.UpdatedAt,
+	writeJSON(w, http.StatusOK, agentRunJSON{
+		ID: run.ID, WorkflowID: run.WorkflowID, Status: run.Status, Turn: run.Turn, Phase: run.Phase,
+		ToolCalls: run.ToolCalls, Answer: run.Answer, Error: run.Error, Deadline: run.Deadline,
+		Messages: run.Messages, Tasks: calls, Spend: spendJSON{Tokens: spend.Tokens, CostUSD: spend.CostUSD},
+		CreatedAt: run.CreatedAt, UpdatedAt: run.UpdatedAt,
 	})
 }

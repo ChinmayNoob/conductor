@@ -51,10 +51,21 @@ func newLeader(t *testing.T) *Server {
 
 	s := newTestServer(1, 2)
 	s.db, s.log, s.epoch, s.fencedOut = d, slog.Default(), epoch, make(chan struct{})
+	s.opts.DSN = db.WithUTC(u.String())
 	for _, w := range s.workers {
 		w.Slots, w.LastSeen, w.client = 5, time.Now(), unreachableWorker{}
 	}
 	return s
+}
+
+// execSQL runs statements directly, e.g. to age rows or inject faults.
+func execSQL(t *testing.T, s *Server, query string) {
+	t.Helper()
+	conn, err := sql.Open("postgres", s.opts.DSN)
+	check(t, err)
+	defer conn.Close()
+	_, err = conn.Exec(query)
+	check(t, err)
 }
 
 type unreachableWorker struct{ grpcapi.WorkerServiceClient }

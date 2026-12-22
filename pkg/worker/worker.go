@@ -18,6 +18,7 @@ import (
 	"github.com/ChinmayNoob/conductor/pkg/grpcapi"
 	"github.com/ChinmayNoob/conductor/pkg/llm"
 	"github.com/ChinmayNoob/conductor/pkg/metrics"
+	"github.com/ChinmayNoob/conductor/pkg/text"
 	"github.com/ChinmayNoob/conductor/pkg/tracing"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/attribute"
@@ -325,6 +326,10 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 		log.Info("Task completed", "duration", time.Since(start))
 		metrics.WorkerTaskDuration.WithLabelValues(taskType(task.Type), "completed").Observe(time.Since(start).Seconds())
 	}
+	// Tasks may print anything; the report must be text that gRPC can send
+	// and Postgres can store.
+	report.Output, report.ErrorMessage = text.Clean(report.Output), text.Clean(report.ErrorMessage)
+	report.Outputs = text.CleanMap(report.Outputs)
 	release()
 	s.report(ctx, report)
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/ChinmayNoob/conductor/pkg/db"
 	"github.com/ChinmayNoob/conductor/pkg/llm"
 	"github.com/ChinmayNoob/conductor/pkg/task"
+	"github.com/ChinmayNoob/conductor/pkg/text"
 	"github.com/ChinmayNoob/conductor/pkg/workflow"
 	"github.com/google/uuid"
 )
@@ -162,8 +163,8 @@ func (s *Server) advanceAgent(ctx context.Context, runID uuid.UUID) {
 	var toKill []uuid.UUID
 	created := false
 
-	err := s.fenced(ctx, func(tx *db.DB) error {
-		finished, toKill, created = nil, nil, false
+	advance := func(tx *db.DB) error {
+		finished, toKill, created = nil, nil, false // a transaction run again starts over
 		run, err := tx.LockAgentRun(ctx, runID)
 		if err != nil || run == nil || run.Status != "RUNNING" {
 			return err
@@ -317,7 +318,11 @@ func (s *Server) advanceAgent(ctx context.Context, runID uuid.UUID) {
 			return s.agentModelCall(ctx, tx, wf, run, &st, msgs)
 		}
 		return nil
-	})
+	}
+	err := s.fenced(ctx, advance)
+	for n := 0; db.IsDeadlock(err) && n < 3; n++ {
+		err = s.fenced(ctx, advance)
+	}
 	if err != nil {
 		if !errors.Is(err, errNotLeader) && ctx.Err() == nil {
 			log.Error("Failed to advance agent run", "error", err)
@@ -369,10 +374,7 @@ func toolResult(st *agentState, call llm.ToolCall, t *db.Task) string {
 	if findTool(st, call.Name) == nil {
 		return fmt.Sprintf("error: there is no tool named %q", call.Name)
 	}
-	out := llm.Redact(t.Output)
-	if len(out) > toolOutputLimit {
-		out = out[:toolOutputLimit] + "\n[output truncated]"
-	}
+	out := text.Truncate(llm.Redact(t.Output), toolOutputLimit, "\n[output truncated]")
 	switch t.Status {
 	case db.StatusCompleted:
 		return out
@@ -393,9 +395,5 @@ func findTool(st *agentState, name string) *workflow.AgentTool {
 }
 
 func summarize(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > 60 {
-		return s[:60] + "…"
-	}
-	return s
+	return text.Truncate(strings.Join(strings.Fields(s), " "), 60, "…")
 }

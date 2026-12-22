@@ -79,7 +79,7 @@ for event in client.runs.follow(run.id):
         run = event
 ```
 
-When the connection breaks, it connects again and leaves out what you already have. The server only sends the output of tasks that run while you are connected. If a task ends before you connect, or while the connection is broken, the rest of its output is missing here; `client.tasks.logs(task_id)` has all of it. Pieces of tasks that run at the same time are mixed, and `event.task_id` tells them apart.
+When the connection breaks, it connects again and leaves out what you already have. A new connection starts with what running tasks have written so far and what ended in the ten seconds before. What ended earlier than that is missing here; `client.tasks.logs(task_id)` has all of it. Pieces of tasks that run at the same time are mixed, and `event.task_id` tells them apart.
 
 ## Workflows
 

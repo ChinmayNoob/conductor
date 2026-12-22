@@ -166,6 +166,26 @@ steps:
 	saw.before(t, "each>", "each=COMPLETED 3/3")
 }
 
+// Output that isn't text arrives as it is stored, and none of it gets lost.
+func TestWatchedOutputThatIsNotText(t *testing.T) {
+	c := newClient(t)
+	name := uniqueName("bytes")
+	applyDefinition(t, c, fmt.Sprintf(`
+name: %s
+steps:
+  - name: a
+    run: printf '\377\377\377abc'; sleep 1; printf 'defghi'; sleep 1; echo .
+`, name))
+	wf, saw := watch(t, c, startWorkflow(t, c, name, nil).ID)
+	task, err := c.GetTask(ctxTimeout(t, 10*time.Second), wf.Step("a").TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saw.text["a"] != "???abcdefghi.\n" || task.Output != saw.text["a"] {
+		t.Errorf("watched %q, stored %q", saw.text["a"], task.Output)
+	}
+}
+
 func TestWatchNeedsTheRunsNamespace(t *testing.T) {
 	c := newClient(t)
 	name := uniqueName("private")

@@ -94,8 +94,11 @@ func (s *Server) handleTaskLogs(w http.ResponseWriter, r *http.Request) {
 	ended := false // the current attempt's final output has been written
 	for {
 		if t.Attempt != attempt {
-			// A retry started: what follows is a new attempt's output.
-			_, _ = w.Write([]byte("\n--- attempt " + strconv.Itoa(t.Attempt) + " ---\n"))
+			// A retry started: what follows is a new attempt's output. The
+			// first attempt has no heading, also for who waited for it.
+			if t.Attempt > 1 {
+				_, _ = w.Write([]byte("\n--- attempt " + strconv.Itoa(t.Attempt) + " ---\n"))
+			}
 			attempt, offset, ended = t.Attempt, 0, false
 		}
 		running := t.PickedAt != nil && !t.Status.Terminal()

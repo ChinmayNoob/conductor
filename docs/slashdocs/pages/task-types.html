@@ -24,6 +24,9 @@
   timeout: 30m</code></pre>
     <p>The command runs with <code>sh -c</code> on the worker, as the worker's unprivileged user, in the minimal task environment. Cancellation and timeouts kill its whole process group. As a standalone task: <code>conductorctl task submit -cmd '...'</code>.</p>
 
+    <h3 id="python">Python scripts</h3>
+    <p>With the package in <code>sdk/python</code>, <code>from conductor_client import task</code> gives a script <code>task.input("order_id")</code>, <code>task.output(charge_id=...)</code> and <code>task.idempotency_key()</code>, which is the task's ID and so the same for every attempt. An output is one line: text with line breaks is refused, publish <code>json.dumps(text)</code> instead. The package must be installed where the worker runs the script.</p>
+
     <h2 id="http">http</h2>
 <pre><code>- name: notify
   type: http

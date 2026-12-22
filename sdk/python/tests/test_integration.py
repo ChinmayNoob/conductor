@@ -361,7 +361,7 @@ def test_output_that_is_no_utf8_is_not_shortened(client: Any, name: str) -> None
     client.workflows.apply(wf)
     events = client.runs.follow(client.runs.start(name).id)
     text = "".join(e.text for e in events if isinstance(e, TaskOutput))
-    assert text == "\ufffd\ufffd\ufffdabcdef"
+    assert text == "???abcdef"  # as it is stored
 
 
 @needs_mock_llm

@@ -18,7 +18,8 @@ The first release will be 0.1.0.
 - **Live view:** the dashboard, `conductorctl workflow watch` and any HTTP client follow a run as it happens: each change of its steps, their output, and a model's answer word by word.
 - **Operations:** a web dashboard, Prometheus metrics, OpenTelemetry traces (model calls and agents follow the GenAI conventions), an optional assistant that explains failures.
 - **Kubernetes:** a Helm chart, autoscaling on queue depth, and an operator for GitOps.
-- **Interfaces:** an HTTP API described in OpenAPI, a Go client and `conductorctl`.
+- **Interfaces:** an HTTP API described in OpenAPI, clients for Go and Python, and `conductorctl`.
+- **Python:** `sdk/python` has a synchronous and an asynchronous client that follows runs live, a builder that writes workflow definitions in Python, and a helper for scripts that run as tasks. Not on PyPI yet.
 - **Retention:** `CONDUCTOR_RETENTION` deletes finished tasks and runs after a while. It is off by default.
 
 ### Known limits

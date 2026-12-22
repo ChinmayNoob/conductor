@@ -354,3 +354,25 @@ steps:
 		t.Error("two kinds of settings without a type are accepted")
 	}
 }
+
+// JSON is accepted as any encoder writes it, not only what is also YAML.
+func TestParseAnyJSON(t *testing.T) {
+	want := "a🚂b \u0085c \\ud83d é \ufeff\u007f / \n"
+	for name, message := range map[string]string{
+		"escaped": `"a\ud83d\ude82b \u0085c \\ud83d \u00e9 \ufeff\u007f \/ \n"`,
+		"raw":     "\"a🚂b \u0085c \\\\ud83d é \ufeff\u007f / \\n\"",
+	} {
+		d, err := Parse([]byte(`{"name": "x", "steps": [{"name": "ask", "approval": {"message": ` + message + `}}]}`))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got := d.Steps[0].Approval.Message; got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+	// It is still read as strictly as YAML.
+	if _, err := Parse([]byte(`{"name": "x", "stepz": []}`)); err == nil {
+		t.Error("an unknown field in JSON was accepted")
+	}
+}

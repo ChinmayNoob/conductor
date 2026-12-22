@@ -293,6 +293,20 @@ func TestFollowLogsLive(t *testing.T) {
 	}
 }
 
+// TestLogsFollowedBeforeTheTaskStarts checks that following a task from
+// before a worker has it gives just what the task writes.
+func TestLogsFollowedBeforeTheTaskStarts(t *testing.T) {
+	c := newClient(t)
+	task := submit(t, c, client.TaskRequest{Command: "echo one; sleep 1; echo two", DelaySeconds: 2})
+	var out lockedBuffer
+	if err := c.TaskLogs(ctxTimeout(t, time.Minute), task.ID, true, &out); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "one\ntwo\n" {
+		t.Fatalf("followed logs = %q", got)
+	}
+}
+
 func TestAttemptsAndLogsAcrossRetries(t *testing.T) {
 	c := newClient(t)
 	task := submit(t, c, client.TaskRequest{

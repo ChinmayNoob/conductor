@@ -13,6 +13,7 @@ import (
 
 	"github.com/ChinmayNoob/conductor/pkg/db"
 	"github.com/ChinmayNoob/conductor/pkg/grpcapi"
+	clean "github.com/ChinmayNoob/conductor/pkg/text"
 	"github.com/google/uuid"
 )
 
@@ -201,13 +202,13 @@ func (t *tailer) read(ctx context.Context, now time.Time, changed bool, send fun
 	}
 
 	wrote := 0
-	emit := func(r *reading, text string) {
-		if text == "" {
+	emit := func(r *reading, said string) {
+		if said == "" {
 			return
 		}
 		wrote++
 		send(outputJSON{Step: r.Step, Item: r.Item, Undo: r.Undo, TaskID: r.ID, Attempt: r.Attempt, Turn: r.AgentTurn,
-			Role: r.AgentRole, ToolCallID: r.ToolCallID, Offset: r.offset, Text: text})
+			Role: r.AgentRole, ToolCallID: r.ToolCallID, Offset: r.offset, Text: said})
 	}
 	// What a task still had to say when it ended is stored with it.
 	finish := func(r *reading) {
@@ -220,8 +221,11 @@ func (t *tailer) read(ctx context.Context, now time.Time, changed bool, send fun
 		}
 		if task.Attempt == r.Attempt {
 			text := rest(task.Output, r.offset)
-			if cut := len(text) - watchRest; cut > 0 {
-				text = "[…]\n" + text[runeStart(text, cut):]
+			if len(text) > watchRest {
+				const gap = "[…]\n"
+				cut := runeStart(text, len(text)-watchRest)
+				text = gap + text[cut:]
+				r.offset += int64(cut - len(gap))
 			}
 			emit(r, text)
 		}
@@ -261,7 +265,9 @@ func (t *tailer) readRunning(ctx context.Context, running map[uuid.UUID]bool, em
 			whole := wholeRunes(resp.Data)
 			mu.Lock()
 			defer mu.Unlock()
-			emit(r, string(whole))
+			// As it will be stored; JSON would put three bytes in the place
+			// of one that isn't text, and offsets count bytes.
+			emit(r, clean.Clean(string(whole)))
 			r.offset = resp.NextOffset - int64(len(resp.Data)-len(whole))
 		})
 	}

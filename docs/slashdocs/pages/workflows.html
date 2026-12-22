@@ -194,6 +194,19 @@ conductorctl workflow cancel RUN_ID               # cancel running steps, compen
 conductorctl workflow list -limit 20</code></pre>
     <p>A run started with an idempotency key (<code>-key</code>) is created once: starting it again with the same key returns the first run. The dashboard draws each run as a diagram that changes while you look: running steps with their latest output, green steps done, the failed step marked with its error, and compensation drawn back along the route.</p>
 
+    <h2 id="python">Workflows in Python</h2>
+    <p>A definition can also be written in Python, with the package in <code>sdk/python</code>. <code>Workflow</code> has a method per step type and gives the same definition as the YAML; the steps still run on Conductor's workers, not in your Python process.</p>
+<pre><code>from conductor_client import Client, Workflow
+
+wf = Workflow("greet")
+wf.input("name", required=True)
+hello = wf.shell("hello", 'echo "text=Hello $INPUT_NAME" >> "$CONDUCTOR_OUTPUT"')
+wf.shell("show", 'echo "$TEXT"', env={"TEXT": hello["text"]})
+
+with Client() as client:
+    client.workflows.apply(wf)</code></pre>
+    <p><code>wf.input(...)</code> and <code>step["key"]</code> return the expressions as text, and a step waits for the steps whose outputs it uses. Name others in <code>after</code>. The server checks the definition when you apply it. <code>wf.to_json()</code> returns it as JSON, which <code>conductorctl workflow apply -f</code> accepts too.</p>
+
     <h2 id="webhooks">Started by another service: webhooks</h2>
     <p>A webhook starts a run for each event another service sends: a pull request on GitHub, a payment at Stripe, a sign-up in your own application.</p>
 <pre><code>conductorctl webhook create new-issues -provider github -workflow issue_triage \

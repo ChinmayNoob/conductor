@@ -49,8 +49,8 @@ stateDiagram-v2
     <div class="table-wrap"><table>
       <thead><tr><th>Variable</th><th>Value</th></tr></thead>
       <tbody>
-        <tr><td><code>CONDUCTOR_TASK_ID</code></td><td>The task's ID</td></tr>
-        <tr><td><code>CONDUCTOR_ATTEMPT</code></td><td>The attempt number, unique per dispatch: use <code>TASK_ID</code> + <code>ATTEMPT</code> to de-duplicate side effects</td></tr>
+        <tr><td><code>CONDUCTOR_TASK_ID</code></td><td>The task's ID, the same for every attempt: the key to de-duplicate side effects with</td></tr>
+        <tr><td><code>CONDUCTOR_ATTEMPT</code></td><td>The attempt number, from 1, different for every dispatch. Good for logs, not as part of an idempotency key</td></tr>
         <tr><td><code>CONDUCTOR_RETRY</code></td><td>How many retries came before this attempt</td></tr>
         <tr><td><code>CONDUCTOR_OUTPUT</code></td><td>A file: <code>key=value</code> lines written to it become the task's <strong>outputs</strong> (up to 64 KB; 4 KB for k8s tasks)</td></tr>
         <tr><td><code>TRACEPARENT</code></td><td>The W3C trace context, when tracing is on, so your code can join the trace</td></tr>

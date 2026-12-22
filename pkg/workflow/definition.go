@@ -26,8 +26,11 @@ import (
 	"github.com/ChinmayNoob/conductor/pkg/llm"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -340,6 +343,9 @@ func (d *Duration) set(v any) error {
 // Parse decodes and validates a definition from YAML or JSON (JSON is YAML).
 // Unknown fields are rejected so typos don't silently do nothing.
 func Parse(data []byte) (*Definition, error) {
+	if json.Valid(data) {
+		data = jsonToYAML(data)
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	var d Definition
@@ -350,6 +356,50 @@ func Parse(data []byte) (*Definition, error) {
 		return nil, err
 	}
 	return &d, nil
+}
+
+// jsonToYAML rewrites the few things valid in JSON that YAML refuses or reads
+// differently: characters escaped as two halves (\ud83d\ude00), which many
+// JSON encoders write for emoji, escaped slashes, and unescaped control
+// characters above U+007E, of which it takes U+0085 for a line break.
+func jsonToYAML(data []byte) []byte {
+	out := make([]byte, 0, len(data))
+	for i := 0; i < len(data); {
+		if data[i] == '\\' { // valid JSON: something follows
+			if r := utf16.DecodeRune(escaped(data[i:]), escaped(data[min(i+6, len(data)):])); r != utf8.RuneError {
+				out = utf8.AppendRune(out, r)
+				i += 12
+				continue
+			}
+			if data[i+1] == '/' {
+				out = append(out, '/')
+			} else {
+				out = append(out, data[i], data[i+1])
+			}
+			i += 2
+			continue
+		}
+		r, n := utf8.DecodeRune(data[i:])
+		if r >= 0x7f && r <= 0x9f || r == 0xfeff || r == 0xfffe || r == 0xffff {
+			out = fmt.Appendf(out, "\\u%04x", r)
+		} else {
+			out = append(out, data[i:i+n]...)
+		}
+		i += n
+	}
+	return out
+}
+
+// escaped returns the UTF-16 unit that b starts with as \uXXXX, or 0.
+func escaped(b []byte) rune {
+	if len(b) < 6 || b[0] != '\\' || b[1] != 'u' {
+		return 0
+	}
+	u, err := strconv.ParseUint(string(b[2:6]), 16, 16)
+	if err != nil {
+		return 0
+	}
+	return rune(u)
 }
 
 // FromJSON decodes a stored definition snapshot.

@@ -189,6 +189,17 @@ fmt.Println(wf.Status, wf.Step("charge_card").Outputs["charge"])
 teamA := c.WithNamespace("team-a")</code></pre>
     <p>Errors from the API are <code>*client.APIError</code> values with the status code; <code>client.IsNotFound(err)</code> and <code>client.StatusCode(err)</code> test them. Other methods cover definitions (<code>ApplyDefinition</code>), approvals and signals (<code>ApproveStep</code>, <code>Signal</code>), schedules (<code>CreateSchedule</code>, <code>PutSchedule</code>), queues, workers, namespaces and API keys.</p>
 
+    <h2 id="python">Python SDK</h2>
+    <p>The <code>conductor_client</code> package in <code>sdk/python</code> has a synchronous <code>Client</code> and an <code>AsyncClient</code> with the same methods, for Python 3.10 and later. Install it from a clone with <code>pip install ./sdk/python</code>; it isn't on PyPI yet. Both read <code>CONDUCTOR_URL</code> and <code>CONDUCTOR_API_KEY</code>.</p>
+<pre><code>from conductor_client import Client, TaskOutput
+
+with Client() as client:
+    run = client.runs.start("digest", {"folder": "reports"}, idempotency_key="digest-1")
+    for event in client.runs.follow(run.id):
+        if isinstance(event, TaskOutput):
+            print(event.text, end="")</code></pre>
+    <p>Refusals by the server are <code>APIError</code> exceptions with <code>status_code</code> and <code>message</code>. When the server is away, reads and requests with an idempotency key are repeated, nothing else. <code>runs.follow(run_id)</code> yields the run after every change and its tasks' output as it is written, and connects again when the connection breaks. Administrative routes are reached with <code>client.request("GET", "/v1/workers")</code>. Workflows can be <a href="{{link:workflows#python}}">written in Python</a> too, and there is a helper for <a href="{{link:task-types#python}}">scripts that run as tasks</a>.</p>
+
     <h2 id="dashboard">The dashboard</h2>
     <p>The API serves a web dashboard at <code>/ui/</code> (<code>/</code> redirects there), built into the binary. Sign in with an API key; it acts with that key's permissions, and admin keys can switch namespaces. Pages:</p>
     <ul>

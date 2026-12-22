@@ -297,8 +297,8 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 		env = make(map[string]string)
 	}
 	env["CONDUCTOR_TASK_ID"] = task.TaskId
-	// A unique number per dispatch: use TASK_ID + ATTEMPT to de-duplicate
-	// side effects, since a task can run more than once.
+	// A unique number per dispatch. (To de-duplicate side effects, the task's
+	// ID is the key: it stays the same when the task runs again.)
 	env["CONDUCTOR_ATTEMPT"] = strconv.Itoa(int(task.Attempt))
 	env["CONDUCTOR_RETRY"] = strconv.Itoa(int(task.RetryCount))
 	// User code can continue the trace (W3C Trace Context).

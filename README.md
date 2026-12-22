@@ -302,6 +302,27 @@ wf, _ := c.StartWorkflow(ctx, client.WorkflowRequest{Workflow: "order_pipeline",
 wf, _ = c.WaitForWorkflow(ctx, wf.ID)
 ```
 
+### Python
+
+The client in [`sdk/python`](sdk/python) starts and follows runs, writes workflow definitions in Python, and helps scripts that run as tasks to read inputs and write outputs. The steps still run on Conductor's workers, not in your Python process.
+
+```python
+from conductor_client import Client, Workflow   # pip install ./sdk/python
+
+wf = Workflow("triage")
+report = wf.input("report", required=True)
+sort = wf.llm("sort", f"How bad is this? {report}")
+wf.approval("sign_off", f"Page the on-call? {sort['text']}")
+
+with Client() as client:                        # CONDUCTOR_URL and CONDUCTOR_API_KEY
+    client.workflows.apply(wf)
+    run = client.runs.start("triage", {"report": "Checkout is down"})
+    for event in client.runs.follow(run.id):    # its state and its output, live
+        print(event)
+```
+
+[examples/python/refund_agent.py](examples/python/refund_agent.py) is an agent whose advice a person approves, shown as it happens.
+
 ## Dashboard and observability
 
 **Dashboard** at `/ui` (`/` redirects there), built into the binary. Sign in with an API key; it acts with that key's permissions. It shows what is running and waiting, every task with its attempts and live output, workflow runs drawn as a diagram that moves as the steps do, with their output and an agent's answer as it is written, and shows which step failed and what was undone, approvals waiting for a decision, agent conversations, and workers, schedules and the dead-letter queue. You can cancel, requeue, pause or resume queues and schedules, and run schedules now. Design notes: [ADR 0002](docs/adr/0002-dashboard-stack.md).

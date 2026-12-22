@@ -28,6 +28,7 @@ type AgentRun struct {
 	Namespace  string
 	WorkflowID uuid.UUID
 	StepID     uuid.UUID
+	Item       *int // only for CreateAgentRun: the item of a for_each step it is for
 	Spec       json.RawMessage
 	Messages   json.RawMessage
 	Turn       int
@@ -51,7 +52,7 @@ func scanAgentRun(row scanner) (*AgentRun, error) {
 	return r, err
 }
 
-// CreateAgentRun stores a new run and marks its step RUNNING. It starts by
+// CreateAgentRun stores a new run and marks its step (or item) RUNNING. It starts by
 // thinking unless it says otherwise.
 func (db *DB) CreateAgentRun(ctx context.Context, r AgentRun) (*AgentRun, error) {
 	out, err := scanAgentRun(db.q.QueryRowContext(ctx,
@@ -61,6 +62,12 @@ func (db *DB) CreateAgentRun(ctx context.Context, r AgentRun) (*AgentRun, error)
 		r.Namespace, r.WorkflowID, r.StepID, []byte(r.Spec), []byte(r.Messages), r.Deadline, r.Phase))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create agent run: %w", err)
+	}
+	if r.Item != nil {
+		if err := db.updateItem(ctx, `status = 'RUNNING', agent_run_id = $3`, r.StepID, *r.Item, out.ID); err != nil {
+			return nil, err
+		}
+		return out, nil
 	}
 	if _, err := db.q.ExecContext(ctx,
 		`UPDATE workflow_steps SET agent_run_id = $2, status = 'RUNNING', updated_at = NOW() WHERE id = $1`,

@@ -795,6 +795,50 @@
         ],
         "type": "object"
       },
+      "Item": {
+        "properties": {
+          "agent_run_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "compensation_task_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "compensation_task_status": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "outputs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StepStatus"
+          },
+          "task_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "task_status": {
+            "type": "string"
+          },
+          "value": {}
+        },
+        "required": [
+          "index",
+          "value",
+          "status"
+        ],
+        "type": "object"
+      },
       "K8sSpec": {
         "properties": {
           "args": {
@@ -1344,6 +1388,7 @@
             },
             "type": "object"
           },
+          "for_each": {},
           "http": {
             "$ref": "#/components/schemas/HTTPSpec"
           },
@@ -1358,6 +1403,12 @@
           },
           "llm": {
             "$ref": "#/components/schemas/LLMSpec"
+          },
+          "max_failures": {
+            "type": "integer"
+          },
+          "max_parallel": {
+            "type": "integer"
           },
           "mcp": {
             "$ref": "#/components/schemas/MCPSpec"
@@ -1450,6 +1501,13 @@
           },
           "error": {
             "type": "string"
+          },
+          "items": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "For a step with for_each: how many of its items have each status.",
+            "type": "object"
           },
           "name": {
             "type": "string"
@@ -6281,6 +6339,103 @@
           }
         },
         "summary": "Approve a waiting approval step",
+        "tags": [
+          "Workflow runs"
+        ]
+      }
+    },
+    "/v1/workflows/{id}/steps/{step}/items": {
+      "get": {
+        "description": "Empty until the step starts, and for other steps.",
+        "operationId": "listStepItems",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "step",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ActInNamespace"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Item"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "The items of a step with for_each, in order",
         "tags": [
           "Workflow runs"
         ]

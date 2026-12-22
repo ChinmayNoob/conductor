@@ -97,6 +97,7 @@ func (s *Server) routes() []route {
 		{"POST /v1/workflows", anyKey, s.handleCreateWorkflow},
 		{"GET /v1/workflows", anyKey, s.handleListWorkflows},
 		{"GET /v1/workflows/{id}", anyKey, s.handleGetWorkflow},
+		{"GET /v1/workflows/{id}/steps/{step}/items", anyKey, s.handleListItems},
 		{"POST /v1/workflows/{id}/cancel", anyKey, s.handleCancelWorkflow},
 		{"POST /v1/workflows/{id}/steps/{step}/approve", anyKey, s.handleDecideStep(true)},
 		{"POST /v1/workflows/{id}/steps/{step}/reject", anyKey, s.handleDecideStep(false)},

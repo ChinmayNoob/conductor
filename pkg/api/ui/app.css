@@ -265,8 +265,17 @@ th.num { text-align: right; }
 .mimic-key span { display: inline-flex; gap: 6px; align-items: center; }
 
 .step-panel h3 { margin: 6px 0 10px; font: 600 16px var(--mono); }
+/* The items of a step with for_each. */
+.items { display: grid; grid-template-columns: repeat(auto-fill, 15px); gap: 4px; margin: 8px 0; }
+.item { display: block; width: 15px; height: 15px; border-radius: 3px; background: var(--panel-sunk); border: 1px solid var(--rule); }
+.item.green { background: var(--green); border-color: transparent; }
+.item.amber { background: var(--amber); border-color: transparent; }
+.item.red { background: var(--red); border-color: transparent; }
+.item.violet { background: var(--violet); border-color: transparent; }
+.item.live { animation: lamp 1.6s ease-in-out infinite; }
+a.item:hover { outline: 2px solid var(--blue); }
 .outputs { display: flex; gap: 6px; flex-wrap: wrap; }
-.outputs code { font: 12px var(--mono); background: var(--panel-sunk); padding: 2px 7px; border-radius: 4px; }
+.outputs code { overflow-wrap: anywhere; font: 12px var(--mono); background: var(--panel-sunk); padding: 2px 7px; border-radius: 4px; }
 
 /* ---- Login ---- */
 .login { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
@@ -301,10 +310,15 @@ th.num { text-align: right; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lamp.live, .mimic .live, .mimic .reverse { animation: none; }
+  .lamp.live, .item.live, .mimic .live, .mimic .reverse { animation: none; }
 }
 
 /* Lamp fills inside SVG (the mimic and its key). */
+.mimic .section rect.part { stroke: none; rx: 1.5; fill: #54656f; }
+.mimic .section rect.part.green { fill: var(--green); }
+.mimic .section rect.part.amber { fill: var(--amber); }
+.mimic .section rect.part.red { fill: var(--red); }
+.mimic .section rect.part.violet { fill: var(--violet); }
 .bulb { fill: #3d4c56; }
 .bulb.green, .halo.green { fill: var(--green); }
 .bulb.amber, .halo.amber { fill: var(--amber); }

@@ -304,7 +304,7 @@ func runResult(wf *client.Workflow) *mcp.CallToolResult {
 	r := run{RunID: wf.ID, Workflow: wf.Workflow, Status: wf.Status, Summary: summary(wf), Error: wf.ErrorMessage,
 		Steps: map[string]string{}, Outputs: map[string]map[string]string{}}
 	for _, s := range wf.Steps {
-		r.Steps[s.Name] = s.Status
+		r.Steps[s.Name] = s.Progress()
 		if len(s.Outputs) > 0 {
 			out := make(map[string]string, len(s.Outputs))
 			for k, v := range s.Outputs {
@@ -339,7 +339,11 @@ func summary(wf *client.Workflow) string {
 			done++
 		case "RUNNING":
 			if s.Wait == nil {
-				running = append(running, s.Name)
+				name := s.Name
+				if len(s.Items) > 0 {
+					name += strings.TrimPrefix(s.Progress(), s.Status)
+				}
+				running = append(running, name)
 			}
 		}
 	}

@@ -492,6 +492,42 @@ type WorkflowStep struct {
 	CompensationTaskStatus string            `json:"compensation_task_status,omitempty"`
 	Wait                   *StepWait         `json:"wait,omitempty"` // approval and signal steps
 	AgentRunID             string            `json:"agent_run_id,omitempty"`
+	// Items counts a for_each step's items by status.
+	Items map[string]int `json:"items,omitempty"`
+}
+
+// Progress is the step's status, with how far its items are if it has any,
+// like "RUNNING 37/200".
+func (s *WorkflowStep) Progress() string {
+	total, waiting := 0, s.Items["PENDING"]+s.Items["RUNNING"]
+	for _, n := range s.Items {
+		total += n
+	}
+	if total == 0 {
+		return s.Status
+	}
+	return fmt.Sprintf("%s %d/%d", s.Status, total-waiting, total)
+}
+
+// StepItem is one item of a step with for_each.
+type StepItem struct {
+	Index                  int               `json:"index"`
+	Value                  json.RawMessage   `json:"value"`
+	Status                 string            `json:"status"`
+	TaskID                 string            `json:"task_id,omitempty"`
+	TaskStatus             string            `json:"task_status,omitempty"`
+	Error                  string            `json:"error,omitempty"`
+	Outputs                map[string]string `json:"outputs,omitempty"`
+	CompensationTaskID     string            `json:"compensation_task_id,omitempty"`
+	CompensationTaskStatus string            `json:"compensation_task_status,omitempty"`
+	AgentRunID             string            `json:"agent_run_id,omitempty"`
+}
+
+// StepItems lists the items of a for_each step, in order.
+func (c *Client) StepItems(ctx context.Context, workflowID, step string) ([]StepItem, error) {
+	var items []StepItem
+	_, err := c.do(ctx, http.MethodGet, "/v1/workflows/"+url.PathEscape(workflowID)+"/steps/"+url.PathEscape(step)+"/items", nil, &items)
+	return items, err
 }
 
 // Step returns the step with this name, or nil.

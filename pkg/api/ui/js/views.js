@@ -322,7 +322,7 @@ export function task([id]) {
         h("div", {}, h("span", { class: "title" }, t.status === "FAILED" ? "Failed" : "Last attempt failed"), h("span", { class: "mono" }, t.error_message))),
       t.status === "FAILED" && explainEl,
       panel("Details", h("dl", { class: "facts" }, facts.map(([k, v]) => h("div", { class: k === "Command" ? "wide" : null }, h("dt", {}, k), h("dd", {}, v))))),
-      outputs.length > 0 && panel("Outputs", h("div", { class: "outputs" }, outputs.map(([k, v]) => h("code", {}, `${k}=${v}`)))),
+      outputs.length > 0 && panel("Outputs", h("div", { class: "outputs" }, outputs.map(([k, v]) => h("code", {}, `${k}=${v.length > 600 ? v.slice(0, 600) + "…" : v}`)))),
       panel("Output", consoleEl),
       panel("Attempts", attemptsEl));
   };
@@ -490,6 +490,25 @@ export function workflow([id]) {
       ], a.tasks || [])));
   };
 
+  // The items of a step with for_each, as a grid of lamps.
+  const itemsEl = h("div", {});
+  let itemsFor = null; // the step and state they were loaded for
+  const loadItems = async (st) => {
+    const items = await get(`/workflows/${run.id}/steps/${encodeURIComponent(st.name)}/items`);
+    if (selected !== st.name) return;
+    const about = (it) => `${it.index}: ${typeof it.value === "string" ? it.value : JSON.stringify(it.value)} · ${lampOf(it.status).label}` +
+      (it.error ? "\n" + it.error : "");
+    const failed = items.filter((it) => it.error && it.status !== "CANCELLED").slice(0, 5);
+    replace(itemsEl, h("div", { style: "margin-top:14px" },
+      h("span", { class: "plate" }, `Items · ${items.length}`),
+      h("div", { class: "items" }, items.map((it) => {
+        const lamp = lampOf(it.status);
+        const attrs = { class: `item ${lamp.color}${lamp.live ? " live" : ""}`, title: about(it), "aria-label": about(it) };
+        return it.task_id ? h("a", { ...attrs, href: "#/tasks/" + it.task_id }) : h("span", attrs);
+      })),
+      failed.map((it) => h("div", { class: "mono soft" }, about(it)))));
+  };
+
   const drawStep = () => {
     const st = run.steps.find((x) => x.name === selected);
     if (!st) return replace(stepPanel);
@@ -500,6 +519,12 @@ export function workflow([id]) {
     } else if (!st.agent_run_id) {
       agentFor = null;
       replace(agentEl);
+    }
+    const itemsNow = st.items && st.name + JSON.stringify(st.items);
+    if (itemsNow !== itemsFor) {
+      if (!st.items || !itemsFor?.startsWith(st.name + "{")) replace(itemsEl);
+      itemsFor = itemsNow;
+      if (st.items) loadItems(st).catch(() => {});
     }
     const facts = [
       ["Status", statusEl(st.status)],
@@ -518,8 +543,9 @@ export function workflow([id]) {
         h("dl", { class: "facts" }, facts.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))),
         waitPanel(st),
         agentEl,
+        itemsEl,
         outputs.length > 0 && h("div", { style: "margin-top:14px" }, h("span", { class: "plate" }, "Outputs"),
-          h("div", { class: "outputs", style: "margin-top:8px" }, outputs.map(([k, v]) => h("code", {}, `${k}=${v}`)))),
+          h("div", { class: "outputs", style: "margin-top:8px" }, outputs.map(([k, v]) => h("code", {}, `${k}=${v.length > 600 ? v.slice(0, 600) + "…" : v}`)))),
         stepTask && stepTask.id === st.task_id && h("div", { style: "margin-top:14px" },
           h("span", { class: "plate" }, "Output"),
           h("pre", { class: "console", style: "margin-top:8px;max-height:260px" }, (stepTask.output || "").split("\n").slice(-60).join("\n"))))));
@@ -548,6 +574,13 @@ export function workflow([id]) {
     const undone = w.steps.filter((st) => st.status === "COMPENSATED").map((st) => st.name);
     const undoing = w.steps.filter((st) => st.status === "COMPENSATING").map((st) => st.name);
     const stuck = w.steps.filter((st) => st.status === "COMPENSATION_FAILED").map((st) => st.name);
+    // A step that failed halfway through a list has undone, or not, its items.
+    for (const st of w.steps.filter((x) => x.items && x.status !== "COMPENSATED")) {
+      const some = (n) => `${n} item${n === 1 ? "" : "s"} of ${st.name}`;
+      if (st.items.COMPENSATED) undone.push(some(st.items.COMPENSATED));
+      if (st.items.COMPENSATING) undoing.push(some(st.items.COMPENSATING));
+      if (st.items.COMPENSATION_FAILED) stuck.push(some(st.items.COMPENSATION_FAILED));
+    }
     if (w.status === "COMPLETED" || w.status === "RUNNING") return null;
     const lines = [];
     for (const st of failed) lines.push(h("div", {}, "Step ", h("strong", { class: "mono" }, st.name), " failed: ", h("span", { class: "mono" }, st.error || w.error_message || "no error recorded")));

@@ -22,6 +22,7 @@ var exprRe = regexp.MustCompile(`\$\{\{\s*([^}]*?)\s*\}\}`)
 //	inputs.<name>
 //	steps.<step>.outputs.<key>
 //	workflow.id
+//	item, item.<field> and item_index, in a step with for_each
 func findRefs(s string) []string {
 	var refs []string
 	for _, m := range exprRe.FindAllStringSubmatch(s, -1) {
@@ -30,9 +31,23 @@ func findRefs(s string) []string {
 	return refs
 }
 
-func (d *Definition) checkRef(ref string, visibleSteps map[string]bool) error {
+// scope is what the expressions in one place may refer to.
+type scope struct {
+	steps map[string]bool // whose outputs are known by then
+	item  bool            // inside a step with for_each
+}
+
+func (d *Definition) checkRef(ref string, visible scope) error {
 	parts := strings.Split(ref, ".")
 	switch {
+	case parts[0] == "item" || ref == "item_index":
+		if !visible.item {
+			return fmt.Errorf("${{ %s }}: only a step with for_each has an item", ref)
+		}
+		if slices.Contains(parts, "") {
+			return fmt.Errorf("${{ %s }}: a field name is missing", ref)
+		}
+		return nil
 	case len(parts) == 2 && parts[0] == "inputs":
 		if d.Inputs != nil {
 			if _, ok := d.Inputs[parts[1]]; !ok {
@@ -44,7 +59,7 @@ func (d *Definition) checkRef(ref string, visibleSteps map[string]bool) error {
 		if d.step(parts[1]) == nil {
 			return fmt.Errorf("${{ %s }}: unknown step %q", ref, parts[1])
 		}
-		if !visibleSteps[parts[1]] {
+		if !visible.steps[parts[1]] {
 			return fmt.Errorf("${{ %s }}: step %q must be a dependency (direct or indirect) to use its outputs", ref, parts[1])
 		}
 		return nil
@@ -59,6 +74,7 @@ type Context struct {
 	WorkflowID string
 	Inputs     map[string]string
 	Outputs    map[string]map[string]string // step -> key -> value
+	Item       *Item                        // in a step with for_each
 }
 
 // Resolve replaces every expression in s with its value.
@@ -78,6 +94,10 @@ func (c Context) Resolve(s string) (string, error) {
 func (c Context) lookup(ref string) (string, error) {
 	parts := strings.Split(ref, ".")
 	switch {
+	case c.Item != nil && ref == "item_index":
+		return strconv.Itoa(c.Item.Index), nil
+	case c.Item != nil && parts[0] == "item":
+		return c.Item.lookup(parts[1:])
 	case len(parts) == 2 && parts[0] == "inputs":
 		v, ok := c.Inputs[parts[1]]
 		if !ok {
@@ -86,6 +106,9 @@ func (c Context) lookup(ref string) (string, error) {
 		return v, nil
 	case len(parts) == 4 && parts[0] == "steps" && parts[2] == "outputs":
 		v, ok := c.Outputs[parts[1]][parts[3]]
+		if !ok && c.Outputs[parts[1]][outputItemCount] == "0" {
+			return "[]", nil // the list of no items' outputs
+		}
 		if !ok {
 			return "", fmt.Errorf("step %q has no output %q", parts[1], parts[3])
 		}
@@ -208,6 +231,13 @@ func (d *Definition) resolve(s *Step, a Action, ownOutputs map[string]string, c 
 		if envKeyRe.MatchString(k) {
 			env["OUTPUT_"+strings.ToUpper(k)] = v
 		}
+	}
+	if c.Item != nil {
+		item, err := c.Item.env()
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(env, item)
 	}
 	for k, v := range a.Env {
 		r, err := c.Resolve(v)

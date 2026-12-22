@@ -154,10 +154,12 @@ type Server struct {
 	inFlight     map[uuid.UUID]dispatchedTask
 	lastWorkerID uint32
 
-	sends     sync.WaitGroup // dispatches in progress
-	writer    taskWriter
-	wake      chan struct{}
-	wakeSched chan struct{}
+	sends  sync.WaitGroup // dispatches in progress
+	writer taskWriter
+	// reconciling lets calls about the same workflow run share a pass.
+	reconciling rounds
+	wake        chan struct{}
+	wakeSched   chan struct{}
 }
 
 // NewServer creates a coordinator. Call Run to campaign and, once elected,

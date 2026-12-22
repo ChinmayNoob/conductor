@@ -259,11 +259,18 @@ func ValidateK8s(k *K8sSpec) error {
 }
 
 type Step struct {
-	Name       string   `yaml:"name" json:"name"`
-	DependsOn  []string `yaml:"depends_on,omitempty" json:"depends_on,omitempty"`
-	Action     `yaml:",inline"`
-	Compensate *Compensation `yaml:"compensate,omitempty" json:"compensate,omitempty"`
-	Options    `yaml:",inline"`
+	Name      string   `yaml:"name" json:"name"`
+	DependsOn []string `yaml:"depends_on,omitempty" json:"depends_on,omitempty"`
+	// ForEach runs the step once per item of a list: a YAML list, or an
+	// expression that gives a JSON one. At most MaxParallel items (default
+	// 20) run at once, and the step fails once more than MaxFailures (default
+	// 0) have failed. See foreach.go.
+	ForEach     any `yaml:"for_each,omitempty" json:"for_each,omitempty"`
+	MaxParallel int `yaml:"max_parallel,omitempty" json:"max_parallel,omitempty"`
+	MaxFailures int `yaml:"max_failures,omitempty" json:"max_failures,omitempty"`
+	Action      `yaml:",inline"`
+	Compensate  *Compensation `yaml:"compensate,omitempty" json:"compensate,omitempty"`
+	Options     `yaml:",inline"`
 }
 
 // Compensation undoes a step. In YAML it may be a plain string, shorthand for
@@ -451,13 +458,17 @@ func (d *Definition) Validate() error {
 
 	for _, s := range d.Steps {
 		where := fmt.Sprintf("step %q", s.Name)
-		visible := d.ancestors(s.Name)
+		visible := scope{steps: d.ancestors(s.Name)}
+		if err := d.validateForEach(s, visible.steps); err != nil {
+			errs = append(errs, err)
+		}
+		visible.item = s.ForEach != nil
 		if err := d.validateAction(s.Action, where, visible); err != nil {
 			errs = append(errs, err)
 		}
 		if s.Compensate != nil {
 			// A compensation runs after its own step, so it may use its outputs.
-			visible[s.Name] = true
+			visible.steps[s.Name] = true
 			if err := d.validateAction(s.Compensate.Action, where+" compensation", visible); err != nil {
 				errs = append(errs, err)
 			}
@@ -469,12 +480,12 @@ func (d *Definition) Validate() error {
 	return joinErrors(errs)
 }
 
-func (d *Definition) validateAction(a Action, where string, visibleSteps map[string]bool) error {
+func (d *Definition) validateAction(a Action, where string, visible scope) error {
 	var errs []error
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(where+": "+format, args...)) }
 	checkExpr := func(field, s string) {
 		for _, ref := range findRefs(s) {
-			if err := d.checkRef(ref, visibleSteps); err != nil {
+			if err := d.checkRef(ref, visible); err != nil {
 				add("%s: %v", field, err)
 			}
 		}

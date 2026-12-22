@@ -114,7 +114,8 @@ export function render(steps, selected, onSelect) {
       lamp.color && s("circle", { class: `halo ${lamp.color}`, cx, cy, r: 12 }),
       s("circle", { class: `bulb ${lamp.color}${lamp.live ? " live" : ""}`, cx, cy, r: 6.5 }),
       s("text", { x: p.x + 38, y: cy - 4 }, label.toUpperCase()),
-      s("text", { class: "sub", x: p.x + 38, y: cy + 13 }, lamp.label.toUpperCase()),
+      s("text", { class: "sub", x: p.x + 38, y: cy + 13 }, (lamp.label + progress(st)).toUpperCase()),
+      st.items && bar(p, st.items),
     );
   });
 
@@ -125,6 +126,32 @@ export function render(steps, selected, onSelect) {
     reverses,
     sections,
   );
+}
+
+// A step with for_each shows how many of its items have ended, as a number
+// and as a bar along its lower edge.
+function progress(st) {
+  if (!st.items) return "";
+  const { total, ended } = tally(st.items);
+  return ` ${ended}/${total}`;
+}
+
+function tally(items) {
+  const total = Object.values(items).reduce((a, n) => a + n, 0);
+  return { total, ended: total - (items.PENDING || 0) - (items.RUNNING || 0) };
+}
+
+const BAR = ["COMPLETED", "COMPENSATED", "COMPENSATING", "FAILED", "COMPENSATION_FAILED", "RUNNING"];
+
+function bar(p, items) {
+  const { total } = tally(items);
+  let x = p.x + 4;
+  return BAR.filter((status) => items[status]).map((status) => {
+    const width = ((W - 8) * items[status]) / total;
+    const part = s("rect", { class: `part ${lampOf(status).color}`, x, y: p.y + H - 6, width, height: 3 });
+    x += width;
+    return part;
+  });
 }
 
 export function key() {

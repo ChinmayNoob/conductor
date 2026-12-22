@@ -109,7 +109,11 @@ func dryRun(def *workflow.Definition) [][]DraftStep {
 			var wave []DraftStep
 			for _, name := range plan.Start {
 				step := DraftStep{Name: name, Type: stepType(def, name)}
-				if spec, err := def.StepTask(name, workflow.Context{Inputs: placeholderInputs(def), Outputs: map[string]map[string]string{}}); err == nil {
+				ctx := workflow.Context{Inputs: placeholderInputs(def), Outputs: map[string]map[string]string{}}
+				if def.IsFanOut(name) {
+					ctx.Item = &workflow.Item{Value: []byte(`"<item>"`)}
+				}
+				if spec, err := def.StepTask(name, ctx); err == nil {
 					step.Summary = head(spec.Command, 120)
 				}
 				wave = append(wave, step)

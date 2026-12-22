@@ -1,0 +1,34 @@
+# One step, run once per item of a list: month-end invoices.
+#
+#   conductorctl workflow start invoice_run -wait
+#   conductorctl workflow items RUN_ID invoice
+#
+# See it undo itself: the third invoice fails, so the others that went out are
+# voided, with their own numbers.
+#
+#   conductorctl workflow start invoice_run -input '{"broken":"initech"}' -wait
+name: invoice_run
+description: Sends every customer an invoice, a few at a time, and voids them all if one can't be sent.
+inputs:
+  broken: {default: "", description: "A customer whose invoice fails"}
+defaults: {retries: 1, retry_delay: 1s}
+steps:
+  - name: list_customers
+    run: |
+      echo 'customers=[{"id":"acme","due":120},{"id":"globex","due":75},{"id":"initech","due":310},{"id":"umbrella","due":42},{"id":"hooli","due":99}]' >> "$CONDUCTOR_OUTPUT"
+
+  - name: invoice
+    depends_on: [list_customers]
+    for_each: ${{ steps.list_customers.outputs.customers }}
+    max_parallel: 2
+    run: |
+      sleep 1
+      if [ "$ITEM_ID" = "$INPUT_BROKEN" ]; then echo "no billing address for $ITEM_ID" >&2; exit 1; fi
+      echo "invoice for $ITEM_ID: $ITEM_DUE EUR"
+      echo "number=INV-$ITEM_INDEX-$ITEM_ID" >> "$CONDUCTOR_OUTPUT"
+    compensate: echo "voiding $OUTPUT_NUMBER"
+
+  - name: report
+    depends_on: [invoice]
+    env: {NUMBERS: "${{ steps.invoice.outputs.number }}", COUNT: "${{ steps.invoice.outputs.item_count }}"}
+    run: echo "$COUNT invoices sent, $NUMBERS"

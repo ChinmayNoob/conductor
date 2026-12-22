@@ -59,6 +59,9 @@ conductorctl workflow start order_pipeline -input '{"order_id": "A1"}' -wait</co
       <tbody>
         <tr><td><code>name</code></td><td>required</td><td>Unique in the workflow; same rules as the workflow name</td></tr>
         <tr><td><code>depends_on</code></td><td>none</td><td>Steps that must complete first. Steps with no dependencies start immediately; independent steps run in parallel</td></tr>
+        <tr><td><code>for_each</code></td><td>none</td><td>Run the step once per item of a list (see <a href="#for-each">below</a>)</td></tr>
+        <tr><td><code>max_parallel</code></td><td>20</td><td>With <code>for_each</code>: how many items run at once</td></tr>
+        <tr><td><code>max_failures</code></td><td>0</td><td>With <code>for_each</code>: how many items may fail before the step does</td></tr>
         <tr><td><code>type</code></td><td><code>shell</code></td><td><code>shell</code>, <code>http</code>, <code>container</code>, <code>k8s</code>, <code>llm</code>, <code>mcp</code>, <code>approval</code>, <code>signal</code> or <code>agent</code></td></tr>
         <tr><td><code>run</code></td><td></td><td>The shell command (shell steps)</td></tr>
         <tr><td><code>http</code>, <code>container</code>, <code>k8s</code>, <code>llm</code>, <code>mcp</code>, <code>approval</code>, <code>signal</code>, <code>agent</code></td><td></td><td>The settings of that type, and only of that type (see <a href="{{link:task-types}}">task types</a>)</td></tr>
@@ -75,7 +78,7 @@ conductorctl workflow start order_pipeline -input '{"order_id": "A1"}' -wait</co
     <p>Durations are Go durations (<code>90s</code>, <code>5m</code>, <code>1h30m</code>) or whole seconds (<code>90</code>). Precedence is: built-in defaults, then the workflow's <code>defaults</code>, then the step's own settings.</p>
 
     <h2 id="expressions">Expressions</h2>
-    <p>Values computed at run time are written <code>${{ … }}</code>. Three references exist:</p>
+    <p>Values computed at run time are written <code>${{ … }}</code>. These references exist, and <code>item</code> in steps with <a href="#for-each"><code>for_each</code></a>:</p>
     <div class="table-wrap"><table>
       <thead><tr><th>Expression</th><th>Value</th></tr></thead>
       <tbody>
@@ -102,6 +105,41 @@ conductorctl workflow start order_pipeline -input '{"order_id": "A1"}' -wait</co
   id=$(./create_reservation.sh)
   echo "reservation=$id" &gt;&gt; "$CONDUCTOR_OUTPUT"</code></pre>
     <p>Other types produce outputs too: an <code>http</code> step returns <code>status</code> and <code>body</code>, an <code>llm</code> step <code>text</code> or its schema's fields, an <code>mcp</code> step <code>text</code> and its structured result's fields, an approval <code>comment</code> and <code>decided_by</code>, a signal its payload's fields, an agent <code>answer</code>. Outputs are limited to 64 KB per step (4 KB for <code>k8s</code> steps).</p>
+
+    <h2 id="for-each">One step, many items: <code>for_each</code></h2>
+    <p>A step with <code>for_each</code> runs once per item of a list: a YAML list, or an expression that gives a JSON one.</p>
+<pre><code>- name: find
+  run: echo "files=$(ls *.txt | jq -R . | jq -sc .)" &gt;&gt; "$CONDUCTOR_OUTPUT"     # ["a.txt","b.txt"]
+
+- name: summarise
+  depends_on: [find]
+  for_each: ${{ steps.find.outputs.files }}
+  max_parallel: 10
+  llm: {prompt: "Summarise the file ${{ item }}"}
+
+- name: digest
+  depends_on: [summarise]
+  llm: {prompt: "Write a digest of these: ${{ steps.summarise.outputs.text }}"}</code></pre>
+    <p>Each item is a task of its own (or an agent run, for <code>agent</code> steps), with the step's retries and timeout. The list is worked out when the step starts and doesn't change afterwards, so a restart or a new leader carries on with the items that are left. A list may have up to 1,000 items; an empty one completes the step at once.</p>
+    <h3 id="for-each-item">The item</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Expression</th><th>In a command</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td><code>${{ item }}</code></td><td><code>$ITEM</code></td><td>The item; an object or list as JSON</td></tr>
+        <tr><td><code>${{ item.owner.id }}</code></td><td><code>$ITEM_OWNER</code></td><td>A field, at any depth in an expression; as a variable only the top-level ones</td></tr>
+        <tr><td><code>${{ item_index }}</code></td><td><code>$ITEM_INDEX</code></td><td>Its place in the list, from 0</td></tr>
+      </tbody>
+    </table></div>
+    <h3 id="for-each-outputs">Outputs</h3>
+    <p>Each output of the items becomes a JSON list in the order of the items, whichever finished first, with <code>null</code> for an item without it. In the example <code>steps.summarise.outputs.text</code> is <code>["…","…"]</code>, which another <code>for_each</code> can go through. Two more are added: <code>item_count</code>, and <code>failed_items</code>, a list of indexes. Together the outputs may take 4 MB; have the items store anything large and output where it is.</p>
+    <h3 id="for-each-failures">Failures and undoing</h3>
+    <ul>
+      <li>Once more than <code>max_failures</code> items have failed for good, the step fails: items that run are stopped and the rest are skipped.</li>
+      <li>The items that were done by then are undone with the step's <code>compensate</code>, last one first, before the steps it depends on are. No work is left half undone.</li>
+      <li>A compensation sees the item, and the item's own outputs as <code>$OUTPUT_&lt;KEY&gt;</code> and <code>${{ steps.THIS_STEP.outputs.KEY }}</code>.</li>
+    </ul>
+<pre><code>conductorctl workflow items RUN_ID summarise     # every item: status, task, result</code></pre>
+    <p>Approval and signal steps can't have <code>for_each</code>.</p>
 
     <h2 id="compensation">Compensation</h2>
     <p>When a step fails for good, or the run is cancelled, Conductor cancels the steps still running, skips the ones not yet started, and runs the compensation of every completed step, in <strong>reverse dependency order</strong>: a step is undone only after everything that depended on it has been undone.</p>
@@ -169,6 +207,7 @@ conductorctl workflow list -limit 20</code></pre>
 
     <h2 id="patterns">Patterns</h2>
     <h3 id="fan-out">Fan out and in</h3>
+    <p>For a fixed set of different steps. To do the same to every item of a list, use <a href="#for-each"><code>for_each</code></a>.</p>
 <pre><code>steps:
   - {name: fetch_a, run: ./fetch.sh a}
   - {name: fetch_b, run: ./fetch.sh b}

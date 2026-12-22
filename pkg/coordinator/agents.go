@@ -62,10 +62,15 @@ const (
 )
 
 // startAgent creates an agent step's run and its first tasks: the listings of
-// its MCP servers if it has any, otherwise its first model call.
-func (s *Server) startAgent(ctx context.Context, tx *db.DB, wf *db.Workflow, step *db.StepState, spec *workflow.TaskSpec) error {
+// its MCP servers if it has any, otherwise its first model call. In a step
+// with for_each the run belongs to one item.
+func (s *Server) startAgent(ctx context.Context, tx *db.DB, wf *db.Workflow, step *db.StepState, item *int, spec *workflow.TaskSpec) error {
+	name := step.Name
+	if item != nil {
+		name = itemName(name, *item)
+	}
 	st := agentState{
-		Name: step.Name, Agent: *spec.Agent, Env: spec.Env, Queue: spec.Queue, Priority: spec.Priority, Retries: spec.Retries,
+		Name: name, Agent: *spec.Agent, Env: spec.Env, Queue: spec.Queue, Priority: spec.Priority, Retries: spec.Retries,
 		RetryDelay: spec.RetryDelay, Timeout: spec.Timeout, Labels: spec.Labels,
 	}
 	var msgs []llm.Message
@@ -87,7 +92,7 @@ func (s *Server) startAgent(ctx context.Context, tx *db.DB, wf *db.Workflow, ste
 		phase = db.AgentTools
 	}
 	run, err := tx.CreateAgentRun(ctx, db.AgentRun{
-		Namespace: wf.Namespace, WorkflowID: wf.ID, StepID: step.ID, Spec: rawState, Messages: rawMsgs, Deadline: &deadline, Phase: phase,
+		Namespace: wf.Namespace, WorkflowID: wf.ID, StepID: step.ID, Item: item, Spec: rawState, Messages: rawMsgs, Deadline: &deadline, Phase: phase,
 	})
 	if err != nil {
 		return err

@@ -47,6 +47,7 @@ Workflows:
   workflow show <name> [-version N]
   workflow start <name> [-input JSON] [-version N] [-key K] [-wait]
   workflow get|watch|cancel <id>
+  workflow items <id> <step>   The items of a step with for_each
   workflow approve|reject <id> <step> [-comment C]
   workflow signal <id> <name> [-data JSON]
   approvals                    Approval steps waiting for a decision
@@ -187,6 +188,8 @@ func (a *cli) run(ctx context.Context, args []string) error {
 		return a.workflowStart(ctx, rest)
 	case "workflow get":
 		return id(func(x string) error { return a.printWorkflow(a.c.GetWorkflow(ctx, x)) })
+	case "workflow items":
+		return a.workflowItems(ctx, rest)
 	case "workflow watch":
 		return id(func(x string) error { return a.workflowWatch(ctx, x) })
 	case "workflow cancel":
@@ -625,7 +628,7 @@ func (a *cli) workflowWatch(ctx context.Context, id string) error {
 func workflowSnapshot(wf *client.Workflow) string {
 	parts := make([]string, 0, len(wf.Steps))
 	for _, s := range wf.Steps {
-		parts = append(parts, s.Name+"="+s.Status)
+		parts = append(parts, s.Name+"="+s.Progress())
 	}
 	return fmt.Sprintf("%-12s %s", wf.Status, strings.Join(parts, "  "))
 }
@@ -653,7 +656,7 @@ func (a *cli) printWorkflow(wf *client.Workflow, err error) error {
 			if after == "" {
 				after = "-"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Name, s.Status, after, truncate(formatMap(s.Outputs), 60))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Name, s.Progress(), after, truncate(formatMap(s.Outputs), 60))
 		}
 		return tw.Flush()
 	}
@@ -1082,6 +1085,33 @@ func (a *cli) workflowDecide(ctx context.Context, approve bool, args []string) e
 		return a.printWorkflow(a.c.ApproveStep(ctx, pos[0], pos[1], *comment))
 	}
 	return a.printWorkflow(a.c.RejectStep(ctx, pos[0], pos[1], *comment))
+}
+
+// workflowItems lists the items of a step with for_each.
+func (a *cli) workflowItems(ctx context.Context, args []string) error {
+	pos, _, err := positional(args, 2, "workflow items <id> <step>")
+	if err != nil {
+		return err
+	}
+	items, err := a.c.StepItems(ctx, pos[0], pos[1])
+	if err != nil {
+		return err
+	}
+	if a.output == "json" {
+		return printJSON(items)
+	}
+	tw := table("ITEM", "VALUE", "STATUS", "TASK", "RESULT")
+	for _, it := range items {
+		id, result := it.TaskID, formatMap(it.Outputs)
+		if id == "" {
+			id = "-"
+		}
+		if it.Error != "" {
+			result = it.Error
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\n", it.Index, truncate(string(it.Value), 40), it.Status, id, truncate(result, 60))
+	}
+	return tw.Flush()
 }
 
 func (a *cli) workflowSignal(ctx context.Context, args []string) error {

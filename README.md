@@ -162,10 +162,11 @@ conductorctl workflow cancel <id>                   # cancel running steps, comp
 - **Inputs** are exposed as `INPUT_<NAME>` environment variables. Declared inputs can be `required` or have a `default`.
 - **Expressions** `${{ inputs.x }}`, `${{ steps.s.outputs.k }}` and `${{ workflow.id }}` may be used in `env`, HTTP fields and container commands, but **never in `run`**. Values reach shell commands only through environment variables, so inputs can't be interpreted as shell code.
 - A compensation sees its own step's outputs as `OUTPUT_<KEY>`. It can be a string (a shell command) or a full action (`type: http`, …).
+- `for_each` runs a step once per item of a list (up to 1,000), at most `max_parallel` at a time. The item arrives as `$ITEM` or `${{ item }}`, and each output becomes a list. Every item is retried on its own; if one fails for good, those already done are undone. `max_failures` tolerates some.
 - Steps take `retries`, `retry_delay`, `timeout`, `priority`, `queue` and `labels`, and `defaults:` sets them for every step.
 - Each run keeps a snapshot of the definition version it started with, so editing a workflow never affects runs in flight.
 
-Bundled examples: `trip_booking`, `trip_booking_fail`, `trip_booking_slow`, `order_pipeline` and `release_service` (in [examples/workflows](examples/workflows)).
+Bundled examples: `trip_booking`, `trip_booking_fail`, `trip_booking_slow`, `order_pipeline`, `invoice_run` (one step per item of a list), `release_service` and `repo_guide` (an agent with MCP tools) (in [examples/workflows](examples/workflows)).
 
 ## AI steps
 

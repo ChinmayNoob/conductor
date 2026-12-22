@@ -472,9 +472,9 @@ export function workflow([id]) {
         h("div", {}, entry ? `Until ${when(w.deadline)}` : `Wakes up ${ago(w.deadline)}, on ${when(w.deadline)}. No process is held meanwhile.`));
     }
     return h("div", { class: "wait" },
-      h("span", { class: "plate" }, w.kind === "approval" ? "Waiting for approval" : "Waiting for signal"),
+      h("span", { class: "plate" }, (w.waiting ? "Waiting for " : "") + (w.kind === "approval" ? "approval" : "signal")),
       h("div", {}, w.message || ""),
-      w.deadline && h("div", { class: "faint" }, "Decides itself " + ago(w.deadline)),
+      w.waiting && w.deadline && h("div", { class: "faint" }, "Decides itself " + ago(w.deadline)),
       w.waiting && entry && h("div", { class: "faint" }, "It was still waiting then."),
       w.waiting && !entry && w.kind === "approval" && h("div", { class: "actions-row" }, comment,
         button("Approve", decide("approve"), "primary"), button("Reject", decide("reject"), "danger")),

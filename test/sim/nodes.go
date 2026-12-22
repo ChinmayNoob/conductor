@@ -209,7 +209,7 @@ func describe(m proto.Message) string {
 // exchange sends a request from p to the process at an address, runs handle
 // there and carries the answer back. It returns an error if either way fails:
 // the caller then can't tell whether the request was handled.
-func (w *World) exchange(ctx context.Context, p *process, address, message string, handle func(ctx context.Context, to *process) bool) error {
+func (w *World) exchange(ctx context.Context, p *process, address, message string, handle func(ctx context.Context, to *process) bool) (err error) {
 	from := p.node.name
 	w.mu.Lock()
 	n := w.byAddr[address]
@@ -217,6 +217,13 @@ func (w *World) exchange(ctx context.Context, p *process, address, message strin
 	if n == nil {
 		return errRefused
 	}
+	defer func() {
+		// Calls that began together also run out of time together, and those to
+		// one machine all end with it.
+		if err != nil {
+			w.scatter(p, from, n.name, message)
+		}
+	}()
 	label := message
 	if len(label) > 160 {
 		label = label[:160] + "..."

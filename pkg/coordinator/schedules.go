@@ -28,11 +28,15 @@ func (s *Server) scheduleLoop(ctx context.Context) {
 		case <-timer.C:
 		case <-s.wakeSched:
 		}
-		s.fireDueSchedules(ctx)
+		drain(s.wakeSched)
+		pause := 10 * time.Millisecond
+		if err := s.fireDueSchedules(ctx); err != nil {
+			pause = time.Second // they are still due: don't try again at once
+		}
 
 		wait := 10 * time.Second
-		if next, err := s.db.NextScheduleAt(ctx); err == nil && next != nil {
-			wait = min(max(time.Until(*next), 10*time.Millisecond), wait)
+		if next, err := s.db.NextScheduleDue(ctx); err == nil && next != nil {
+			wait = min(max(*next, pause), wait)
 		}
 		if !timer.Stop() {
 			select {
@@ -48,16 +52,20 @@ func (s *Server) scheduleLoop(ctx context.Context) {
 // moves it to its next run, all in one transaction: a run is never fired
 // without its schedule advancing, or vice versa. A run that Postgres refuses
 // is undone and recorded as that schedule's error; the others still fire.
-func (s *Server) fireDueSchedules(ctx context.Context) {
+func (s *Server) fireDueSchedules(ctx context.Context) error {
 	var started []uuid.UUID // workflow runs to reconcile after commit
 	fired := 0
 
 	err := s.fenced(ctx, func(tx *db.DB) error {
 		due, err := tx.ClaimDueSchedules(ctx, 50)
+		if err != nil || len(due) == 0 {
+			return err
+		}
+		// Postgres said they are due, so its clock says how late they are.
+		now, err := tx.Now(ctx)
 		if err != nil {
 			return err
 		}
-		now := time.Now().UTC()
 		for _, sch := range due {
 			log := s.log.With("schedule", sch.Name, "namespace", sch.Namespace)
 
@@ -109,7 +117,7 @@ func (s *Server) fireDueSchedules(ctx context.Context) {
 		if ctx.Err() == nil {
 			s.log.Error("Failed to fire schedules", "error", err)
 		}
-		return
+		return err
 	}
 
 	for _, id := range started {
@@ -119,6 +127,7 @@ func (s *Server) fireDueSchedules(ctx context.Context) {
 		metrics.SchedulesFired.Add(float64(fired))
 		s.wakeDispatcher()
 	}
+	return nil
 }
 
 // fireSchedule starts a schedule's target. The idempotency key ties the run

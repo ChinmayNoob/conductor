@@ -10,7 +10,6 @@ package coordclient
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -44,11 +43,10 @@ func leaderFrom(err error) (addr string, notLeader bool) {
 
 type Client struct {
 	seeds []string
-	opts  []grpc.DialOption
-	log   *slog.Logger
+	dial  grpcapi.Dialer
 
 	mu     sync.Mutex
-	conns  map[string]*grpc.ClientConn
+	conns  map[string]grpcapi.Conn
 	leader string
 }
 
@@ -73,14 +71,19 @@ func init() { dns.SetMinResolutionInterval(2 * time.Second) }
 // New returns a client for the coordinators at seeds (host:port, comma
 // separated in config). Connections are made lazily.
 func New(seeds []string, opts ...grpc.DialOption) (*Client, error) {
-	if len(seeds) == 0 {
-		return nil, fmt.Errorf("no coordinator addresses")
-	}
 	opts = append(opts, grpc.WithConnectParams(grpc.ConnectParams{
 		MinConnectTimeout: 2 * time.Second,
 		Backoff:           backoff.Config{BaseDelay: 100 * time.Millisecond, Multiplier: 1.6, Jitter: 0.2, MaxDelay: 2 * time.Second},
 	}))
-	return &Client{seeds: seeds, opts: opts, log: slog.Default(), conns: make(map[string]*grpc.ClientConn)}, nil
+	return NewWithDialer(seeds, grpcapi.Dial(opts...))
+}
+
+// NewWithDialer is New for connections made by dial.
+func NewWithDialer(seeds []string, dial grpcapi.Dialer) (*Client, error) {
+	if len(seeds) == 0 {
+		return nil, fmt.Errorf("no coordinator addresses")
+	}
+	return &Client{seeds: seeds, dial: dial, conns: make(map[string]grpcapi.Conn)}, nil
 }
 
 // Close closes every connection.
@@ -90,7 +93,7 @@ func (c *Client) Close() {
 	for _, conn := range c.conns {
 		conn.Close()
 	}
-	c.conns = map[string]*grpc.ClientConn{}
+	c.conns = map[string]grpcapi.Conn{}
 }
 
 // Leader returns the last address that answered as leader, or "".
@@ -100,13 +103,13 @@ func (c *Client) Leader() string {
 	return c.leader
 }
 
-func (c *Client) conn(addr string) (*grpc.ClientConn, error) {
+func (c *Client) conn(addr string) (grpcapi.Conn, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if conn, ok := c.conns[addr]; ok {
 		return conn, nil
 	}
-	conn, err := grpc.NewClient(addr, c.opts...)
+	conn, err := c.dial(addr)
 	if err != nil {
 		return nil, err
 	}

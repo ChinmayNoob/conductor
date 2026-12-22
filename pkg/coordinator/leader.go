@@ -11,7 +11,6 @@ import (
 	"github.com/ChinmayNoob/conductor/pkg/grpcapi"
 	"github.com/ChinmayNoob/conductor/pkg/metrics"
 	"github.com/google/uuid"
-	"github.com/lib/pq"
 	"google.golang.org/grpc"
 )
 
@@ -38,6 +37,8 @@ const (
 	leaderStale = 5 * time.Second
 	// How long a leader stepping down waits for its last dispatches.
 	handoverTimeout = 5 * time.Second
+	// How far apart the leader's loops start.
+	loopStagger = 7 * time.Millisecond
 )
 
 var errNotLeader = errors.New("not the leader")
@@ -92,13 +93,17 @@ func (s *Server) lead(ctx context.Context, sess *db.LeaderSession, epoch int64) 
 	go func() {
 		defer wg.Done()
 		s.takeOver(leadCtx)
-		for _, loop := range []func(context.Context){
+		for i, loop := range []func(context.Context){
 			s.dispatchLoop, s.recoveryLoop, s.workflowSweepLoop, s.scheduleLoop, s.webhookLoop, s.waitTimeoutLoop, s.retentionLoop, s.listen,
 		} {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				loop(leadCtx)
+				// A little apart, or those whose timers coincide would reach for
+				// the database at the same moment every time.
+				if sleep(leadCtx, time.Duration(i)*loopStagger) {
+					loop(leadCtx)
+				}
 			}()
 		}
 	}()
@@ -291,7 +296,7 @@ func (s *Server) rebuild(ctx context.Context) {
 		if r.Status == "unhealthy" {
 			continue
 		}
-		conn, err := grpc.NewClient(r.Address, s.opts.DialOptions...)
+		conn, err := s.opts.Dial(r.Address)
 		if err != nil {
 			continue
 		}
@@ -335,39 +340,25 @@ func (s *Server) resetState() {
 // listen wakes the dispatcher, the scheduler and the webhook loop on Postgres notifications, so
 // work created elsewhere (the API, retries coming due) starts immediately.
 func (s *Server) listen(ctx context.Context) {
-	if s.opts.DSN == "" {
+	if s.opts.Listen == nil {
 		return
 	}
-	l := db.NewListener(s.opts.DSN, func(ev pq.ListenerEventType, err error) {
-		if err != nil {
-			s.log.Warn("Notification listener", "event", ev, "error", err)
+	err := s.opts.Listen(ctx, func(channel string) {
+		switch channel {
+		case "": // reconnected; something may have been missed
+			s.wakeDispatcher()
+			s.wakeScheduler()
+			s.wakeWebhooks()
+		case db.ChannelSchedules:
+			s.wakeScheduler()
+		case db.ChannelWebhooks:
+			s.wakeWebhooks()
+		default:
+			s.wakeDispatcher()
 		}
 	})
-	defer l.Close()
-	for _, ch := range []string{"conductor_tasks", "conductor_schedules", "conductor_webhooks"} {
-		if err := l.Listen(ch); err != nil {
-			s.log.Warn("Cannot listen for notifications; falling back to polling", "error", err)
-			return
-		}
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case n := <-l.Notify:
-			switch {
-			case n == nil: // reconnected; something may have been missed
-				s.wakeDispatcher()
-				s.wakeScheduler()
-				s.wakeWebhooks()
-			case n.Channel == "conductor_schedules":
-				s.wakeScheduler()
-			case n.Channel == "conductor_webhooks":
-				s.wakeWebhooks()
-			default:
-				s.wakeDispatcher()
-			}
-		}
+	if err != nil {
+		s.log.Warn("Cannot listen for notifications; falling back to polling", "error", err)
 	}
 }
 

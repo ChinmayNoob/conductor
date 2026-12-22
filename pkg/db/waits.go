@@ -20,9 +20,9 @@ const (
 // Wait describes what a waiting step waits for.
 type Wait struct {
 	Kind      string
-	Signal    string // signal steps: the signal's name
-	Message   string // approval steps: what a person is asked
-	Deadline  *time.Time
+	Signal    string        // signal steps: the signal's name
+	Message   string        // approval steps: what a person is asked
+	Timeout   time.Duration // 0 = waits forever
 	OnTimeout string
 }
 
@@ -31,8 +31,8 @@ func (db *DB) StartWait(ctx context.Context, stepID uuid.UUID, w Wait) error {
 	_, err := db.q.ExecContext(ctx,
 		`UPDATE workflow_steps
 		 SET status = 'RUNNING', wait_kind = $2, wait_signal = NULLIF($3, ''), wait_message = NULLIF($4, ''),
-		     wait_deadline = $5, wait_on_timeout = NULLIF($6, ''), updated_at = NOW()
-		 WHERE id = $1`, stepID, w.Kind, w.Signal, w.Message, w.Deadline, w.OnTimeout)
+		     wait_deadline = NOW() + make_interval(secs => NULLIF($5::float8, 0)), wait_on_timeout = NULLIF($6, ''), updated_at = NOW()
+		 WHERE id = $1`, stepID, w.Kind, w.Signal, w.Message, w.Timeout.Seconds(), w.OnTimeout)
 	if err != nil {
 		return fmt.Errorf("failed to start waiting: %w", err)
 	}
@@ -74,7 +74,8 @@ type WaitingStep struct {
 	Workflow   string // the definition's name
 	Step       string
 	Wait
-	Since time.Time
+	Deadline *time.Time // what its Timeout came to
+	Since    time.Time
 }
 
 const waitingColumns = `s.id, s.workflow_id, w.namespace, w.type, s.name, s.wait_kind, COALESCE(s.wait_signal, ''),

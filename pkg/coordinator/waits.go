@@ -21,11 +21,7 @@ import (
 // startWait puts a step into its waiting state. A signal step that already
 // has its signal is resolved at once.
 func (s *Server) startWait(ctx context.Context, tx *db.DB, wf *db.Workflow, step *db.StepState, w *workflow.WaitSpec) error {
-	wait := db.Wait{Kind: w.Kind, Signal: w.Signal, Message: w.Message, OnTimeout: w.OnTimeout}
-	if w.Timeout > 0 {
-		deadline := time.Now().Add(w.Timeout)
-		wait.Deadline = &deadline
-	}
+	wait := db.Wait{Kind: w.Kind, Signal: w.Signal, Message: w.Message, Timeout: w.Timeout, OnTimeout: w.OnTimeout}
 	if err := tx.StartWait(ctx, step.ID, wait); err != nil {
 		return err
 	}

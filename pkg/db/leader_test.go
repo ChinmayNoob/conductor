@@ -211,9 +211,19 @@ func TestRebuildQueries(t *testing.T) {
 		t.Fatalf("dispatched = %+v", dispatched)
 	}
 
-	next := must[*time.Time](t)(db.NextDueAt(ctx))
-	if next == nil || time.Until(*next) < 59*time.Minute || time.Until(*next) > 61*time.Minute {
-		t.Fatalf("next due = %v, want about an hour from now", next)
+	next := must[*time.Duration](t)(db.NextTaskDue(ctx, 0))
+	if next == nil || *next < 59*time.Minute || *next > 61*time.Minute {
+		t.Fatalf("next due in %v, want about an hour", next)
+	}
+
+	// A task that has just come due counts for a round that began before that.
+	create(t, db, "just now", func(n *NewTask) { n.ScheduledAt = time.Now().Add(-10 * time.Second) })
+	next = must[*time.Duration](t)(db.NextTaskDue(ctx, time.Minute))
+	if next == nil || *next > 0 {
+		t.Fatalf("next due in %v, want a task that is due already", next)
+	}
+	if next = must[*time.Duration](t)(db.NextTaskDue(ctx, 0)); next == nil || *next < 59*time.Minute {
+		t.Fatalf("next due in %v, want about an hour: the other is not news", next)
 	}
 }
 

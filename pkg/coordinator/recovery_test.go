@@ -51,17 +51,23 @@ func newLeader(t *testing.T) *Server {
 
 	s := newTestServer(1, 2)
 	s.db, s.log, s.epoch, s.fencedOut = d, slog.Default(), epoch, make(chan struct{})
-	s.opts.DSN = db.WithUTC(u.String())
+	dsn := db.WithUTC(u.String())
+	s.opts.Listen = func(ctx context.Context, notified func(string)) error { return db.Listen(ctx, dsn, notified) }
+	testDSN[s] = dsn
+	t.Cleanup(func() { delete(testDSN, s) })
 	for _, w := range s.workers {
 		w.Slots, w.LastSeen, w.client = 5, time.Now(), unreachableWorker{}
 	}
 	return s
 }
 
+// testDSN holds the database of each server made by newDBServer.
+var testDSN = make(map[*Server]string)
+
 // execSQL runs statements directly, e.g. to age rows or inject faults.
 func execSQL(t *testing.T, s *Server, query string) {
 	t.Helper()
-	conn, err := sql.Open("postgres", s.opts.DSN)
+	conn, err := sql.Open("postgres", testDSN[s])
 	check(t, err)
 	defer conn.Close()
 	_, err = conn.Exec(query)

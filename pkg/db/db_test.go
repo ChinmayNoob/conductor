@@ -890,8 +890,7 @@ func TestWaitingSteps(t *testing.T) {
 	steps := must[[]*StepState](t)(db.GetStepStates(ctx, wf.ID))
 	approve, paid := steps[0], steps[1]
 
-	past := time.Now().Add(-time.Second)
-	if err := db.StartWait(ctx, approve.ID, Wait{Kind: WaitApproval, Message: "Refund $40?", Deadline: &past, OnTimeout: "reject"}); err != nil {
+	if err := db.StartWait(ctx, approve.ID, Wait{Kind: WaitApproval, Message: "Refund $40?", Timeout: -time.Minute, OnTimeout: "reject"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.StartWait(ctx, paid.ID, Wait{Kind: WaitSignal, Signal: "payment"}); err != nil {
@@ -1033,5 +1032,14 @@ func TestSlotDemand(t *testing.T) {
 	}
 	if n != 2 {
 		t.Errorf("dedicated burst pool demand = %d, want 2 (1 ready for it, 1 running on it)", n)
+	}
+}
+
+// A task without a time is due by the clock that decides what is due.
+func TestDueNowIsPostgresNow(t *testing.T) {
+	db := testDB(t)
+	task := create(t, db, "now")
+	if !task.ScheduledAt.Equal(task.CreatedAt) {
+		t.Fatalf("scheduled at %v, but created at %v", task.ScheduledAt, task.CreatedAt)
 	}
 }

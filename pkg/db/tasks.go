@@ -834,6 +834,12 @@ func (db *DB) ListOverdueTasks(ctx context.Context, grace time.Duration) ([]Task
 		 ORDER BY id`, grace.Seconds())
 }
 
+// ListStartedTurns returns the turns that a process is said to have.
+func (db *DB) ListStartedTurns(ctx context.Context) ([]TaskAttempt, error) {
+	return db.listAttempts(ctx, "started code",
+		`SELECT id, attempt FROM tasks WHERE status = 'STARTED' AND type = 'code' ORDER BY id`)
+}
+
 func (db *DB) listAttempts(ctx context.Context, what, query string, args ...any) ([]TaskAttempt, error) {
 	rows, err := db.q.QueryContext(ctx, query, args...)
 	if err != nil {

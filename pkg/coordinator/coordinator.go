@@ -322,6 +322,7 @@ func (s *Server) recoverLostTasks(ctx context.Context) {
 			lost[t.ID] = lostTask{t.Attempt, "no result reported within the task timeout"}
 		}
 	}
+	s.findOrphanedTurns(ctx, lost)
 
 	s.loseTasks(ctx, lost)
 	s.forgetCode(died)

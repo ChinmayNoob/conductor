@@ -612,6 +612,41 @@ func TestNewLeaderKeepsTurnsOfCode(t *testing.T) {
 	wantRun(t, s, run, db.WorkflowCompleted)
 }
 
+// The process was silent when the leader changed, so the new one doesn't know
+// it. Once every process has had time to say what it has, a turn that nobody
+// spoke for is lost, also if its process is back meanwhile without it.
+func TestNewLeaderLosesTurnsNobodySpeaksFor(t *testing.T) {
+	t.Parallel()
+	for _, back := range []bool{false, true} {
+		s := newCodeLeader(t)
+		run := startRun(t, s, order)
+		newProcess(t, s, "a").mustPoll()
+		execSQL(t, s, `UPDATE workers SET last_seen = NOW() - INTERVAL '1 minute'`)
+
+		next := successor(t, s)
+		next.ready, next.leading, next.electedAt = true, t.Context(), time.Now()
+		next.rebuild(t.Context())
+		if back {
+			newProcess(t, next, "a").poll()
+		}
+		turn := func() (int, string) {
+			t.Helper()
+			r, err := next.db.GetCodeRun(t.Context(), run)
+			check(t, err)
+			return r.Turn, r.TaskStatus
+		}
+		next.recoverLostTasks(t.Context())
+		if n, st := turn(); n != 1 || st != "STARTED" {
+			t.Fatalf("turn %d was %s before its process could say that it has it", n, st)
+		}
+		next.electedAt = time.Now().Add(-takeoverGrace)
+		next.recoverLostTasks(t.Context())
+		if n, st := turn(); n != 2 || st != "QUEUED" {
+			t.Errorf("back %v: turn %d is %s, want a second one", back, n, st)
+		}
+	}
+}
+
 func TestForkingCode(t *testing.T) {
 	t.Parallel()
 	s := newCodeLeader(t)

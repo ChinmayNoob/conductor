@@ -164,6 +164,29 @@ func (s *Server) registerCode(id uint32, address string, req *grpcapi.PollCodeRe
 	return &db.WorkerRecord{ID: int64(id), Address: address, Labels: w.Labels, Slots: w.Slots, Running: len(req.Held), Status: w.status()}, nil
 }
 
+// findOrphanedTurns adds the turns that the leader doesn't track to lost.
+// Their process was silent already when this leader took over, so it isn't
+// among the workers whose heartbeats are watched. Other tasks end up like that
+// too, and are found when their timeout is over; a turn has none to speak of.
+// At first, every process gets time to say what it has.
+func (s *Server) findOrphanedTurns(ctx context.Context, lost map[uuid.UUID]lostTask) {
+	s.mu.RLock()
+	settling := time.Since(s.electedAt) < takeoverGrace
+	s.mu.RUnlock()
+	if settling {
+		return
+	}
+	turns, err := s.db.ListStartedTurns(ctx)
+	if err != nil && ctx.Err() == nil {
+		s.log.Error("Failed to list turns", "error", err)
+	}
+	for _, t := range turns {
+		if _, ok := s.tracked(t.ID, t.Attempt); !ok {
+			lost[t.ID] = lostTask{t.Attempt, "its process hasn't been heard of since another leader took over"}
+		}
+	}
+}
+
 // codeGone deals with a process that closed its connection while it waited for
 // a turn. If it was killed, its turns shouldn't have to wait until it has
 // missed its heartbeats. If only the connection broke, it asks again at once.

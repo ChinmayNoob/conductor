@@ -470,10 +470,11 @@ func (db *DB) SetPriorityAging(ctx context.Context, interval time.Duration) erro
 }
 
 // RequeueTask puts a task that was picked but never started back in the queue,
-// e.g. when no worker could accept it.
-func (db *DB) RequeueTask(ctx context.Context, id uuid.UUID) error {
+// e.g. when no worker could accept it. It changes nothing unless attempt is
+// still the current one.
+func (db *DB) RequeueTask(ctx context.Context, id uuid.UUID, attempt int) error {
 	_, err := db.q.ExecContext(ctx,
-		`UPDATE tasks SET picked_at = NULL WHERE id = $1 AND status = 'QUEUED'`, id)
+		`UPDATE tasks SET picked_at = NULL WHERE id = $1 AND status = 'QUEUED' AND attempt = $2`, id, attempt)
 	if err != nil {
 		return fmt.Errorf("failed to requeue task: %w", err)
 	}

@@ -34,6 +34,10 @@ const (
 	// A worker that misses heartbeats for this long is considered dead.
 	workerTimeout = 30 * time.Second
 
+	// A worker that couldn't be reached is considered dead sooner, once it
+	// has also missed a heartbeat (they are sent every 10 seconds).
+	unreachableTimeout = 15 * time.Second
+
 	// Extra time on top of a task's own timeout before a task with no result
 	// is considered lost.
 	lostTaskGrace = 30 * time.Second
@@ -52,8 +56,12 @@ type Worker struct {
 	LastSeen  time.Time
 	IsHealthy bool
 	Draining  bool
-	Slots     int
-	Labels    map[string]string
+	// Unreachable is set when a dispatch to the worker fails, and cleared by
+	// its next heartbeat. It gets no new tasks meanwhile, but one failed call
+	// doesn't make the tasks it is running lost.
+	Unreachable bool
+	Slots       int
+	Labels      map[string]string
 	// Exclusive holds the labels (some of Labels) a task must require to
 	// run here: a dedicated worker.
 	Exclusive map[string]string
@@ -63,7 +71,7 @@ type Worker struct {
 }
 
 func (w *Worker) available() bool {
-	return w.IsHealthy && !w.Draining && w.client != nil && w.inFlight < w.Slots
+	return w.IsHealthy && !w.Unreachable && !w.Draining && w.client != nil && w.inFlight < w.Slots
 }
 
 // accepts reports whether the worker may run a task with these
@@ -75,7 +83,7 @@ func (w *Worker) accepts(req map[string]string) bool {
 
 func (w *Worker) status() string {
 	switch {
-	case !w.IsHealthy:
+	case !w.IsHealthy, w.Unreachable:
 		return "unhealthy"
 	case w.Draining:
 		return "draining"
@@ -188,7 +196,11 @@ func (s *Server) recoverLostTasks(ctx context.Context) {
 
 	s.mu.Lock()
 	for id, worker := range s.workers {
-		if worker.IsHealthy && now.Sub(worker.LastSeen) > workerTimeout {
+		timeout := workerTimeout
+		if worker.Unreachable {
+			timeout = unreachableTimeout
+		}
+		if worker.IsHealthy && now.Sub(worker.LastSeen) > timeout {
 			s.log.Warn("Worker missed heartbeats, marking unhealthy", "worker_id", id)
 			worker.IsHealthy = false
 			died = append(died, id)
@@ -225,7 +237,7 @@ func (s *Server) recoverLostTasks(ctx context.Context) {
 
 	for taskID, l := range lost {
 		s.log.Warn("Task lost", "task_id", taskID, "attempt", l.attempt, "reason", l.reason)
-		d := s.releaseTask(taskID)
+		d := s.releaseTask(taskID, l.attempt)
 		metrics.TasksLost.Inc()
 		if _, err := s.failTask(ctx, taskID, l.attempt, d, "", "task lost: "+l.reason, retryAdvice{}); err != nil {
 			s.log.Error("Failed to recover lost task", "task_id", taskID, "error", err)
@@ -319,7 +331,7 @@ func (s *Server) dispatchTasks(ctx context.Context) {
 			if worker == nil {
 				// No free worker has its labels (another task in the batch
 				// took the last matching slot).
-				s.requeueTask(ctx, t.ID)
+				s.requeueTask(ctx, t)
 				continue
 			}
 			// Reserve the slot now so the next task sees it taken.
@@ -421,12 +433,12 @@ func (s *Server) sendTask(ctx context.Context, worker *Worker, t *db.Task) {
 	})
 
 	if err != nil {
-		log.Warn("Failed to dispatch task, marking worker unhealthy", "error", err)
+		log.Warn("Failed to dispatch task, skipping worker until its next heartbeat", "error", err)
 		metrics.DispatchRejected.Inc()
-		s.releaseTask(t.ID)
-		s.requeueTask(ctx, t.ID)
+		s.releaseTask(t.ID, t.Attempt)
+		s.requeueTask(ctx, t)
 		s.mu.Lock()
-		worker.IsHealthy = false
+		worker.Unreachable = true
 		s.mu.Unlock()
 		s.wakeDispatcher()
 		return
@@ -434,8 +446,8 @@ func (s *Server) sendTask(ctx context.Context, worker *Worker, t *db.Task) {
 	if !resp.Success {
 		log.Info("Worker rejected task", "reason", resp.Message)
 		metrics.DispatchRejected.Inc()
-		s.releaseTask(t.ID)
-		s.requeueTask(ctx, t.ID)
+		s.releaseTask(t.ID, t.Attempt)
+		s.requeueTask(ctx, t)
 		s.wakeDispatcher()
 		return
 	}
@@ -453,10 +465,13 @@ func (s *Server) sendTask(ctx context.Context, worker *Worker, t *db.Task) {
 	log.Info("Task dispatched")
 }
 
-func (s *Server) requeueTask(ctx context.Context, taskID uuid.UUID) {
-	err := s.fenced(context.WithoutCancel(ctx), func(tx *db.DB) error { return tx.RequeueTask(ctx, taskID) })
+// requeueTask puts back a task whose dispatch failed. It does nothing if the
+// task has moved on to a later attempt.
+func (s *Server) requeueTask(ctx context.Context, t *db.Task) {
+	ctx = context.WithoutCancel(ctx)
+	err := s.fenced(ctx, func(tx *db.DB) error { return tx.RequeueTask(ctx, t.ID, t.Attempt) })
 	if err != nil {
-		s.log.Error("Failed to requeue task", "task_id", taskID, "error", err)
+		s.log.Error("Failed to requeue task", "task_id", t.ID, "error", err)
 	}
 }
 
@@ -464,6 +479,9 @@ func (s *Server) trackTask(t *db.Task, worker *Worker) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// Free the slot of an earlier attempt that is still tracked, or it would
+	// leak: its own report no longer matches.
+	s.releaseTaskLocked(t.ID)
 	now := time.Now()
 	s.inFlight[t.ID] = dispatchedTask{
 		workerID:     worker.ID,
@@ -483,12 +501,16 @@ func latest(a, b time.Time) time.Time {
 	return b
 }
 
-// releaseTask frees the worker slot held by a task and returns what was
-// tracked about it. It is a no-op (returning the zero value) for tasks that
-// aren't tracked.
-func (s *Server) releaseTask(taskID uuid.UUID) dispatchedTask {
+// releaseTask frees the worker slot held by an attempt of a task and returns
+// what was tracked about it. It is a no-op (returning the zero value) if that
+// attempt isn't tracked: a late report from an earlier attempt must not free
+// the slot of the one running now.
+func (s *Server) releaseTask(taskID uuid.UUID, attempt int) dispatchedTask {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if t, ok := s.inFlight[taskID]; ok && t.attempt != attempt {
+		return dispatchedTask{}
+	}
 	return s.releaseTaskLocked(taskID)
 }
 
@@ -703,6 +725,7 @@ func (s *Server) SendHeartbeat(ctx context.Context, req *grpcapi.HeartbeatReques
 	becameAvailable := !worker.available()
 	worker.LastSeen = time.Now()
 	worker.IsHealthy = true
+	worker.Unreachable = false
 	worker.Draining = req.Draining
 	worker.Slots = max(int(req.Slots), 1)
 	worker.Labels = req.Labels
@@ -761,7 +784,7 @@ func (s *Server) UpdateTaskStatus(ctx context.Context, req *grpcapi.UpdateTaskSt
 		// workers before Phase 3 also report it. Nothing to do.
 
 	case grpcapi.TaskStatus_COMPLETE:
-		d := s.releaseTask(taskID)
+		d := s.releaseTask(taskID, attempt)
 		var r db.TaskResult
 		err = s.fencedStmt(ctx, func(q *db.DB) error {
 			var err error
@@ -784,7 +807,7 @@ func (s *Server) UpdateTaskStatus(ctx context.Context, req *grpcapi.UpdateTaskSt
 		s.wakeDispatcher()
 
 	case grpcapi.TaskStatus_FAILED:
-		d := s.releaseTask(taskID)
+		d := s.releaseTask(taskID, attempt)
 		advice := retryAdvice{after: time.Duration(req.RetryAfterSeconds) * time.Second, permanent: req.Permanent}
 		shouldRetry, err = s.failTask(ctx, taskID, attempt, d, req.Output, req.ErrorMessage, advice)
 		s.wakeDispatcher()

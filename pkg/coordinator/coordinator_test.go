@@ -109,8 +109,8 @@ func TestReleaseTaskFreesWorkerSlot(t *testing.T) {
 		t.Fatal("worker should be busy while its task is in flight")
 	}
 
-	s.releaseTask(taskID)
-	s.releaseTask(taskID) // releasing twice must not go negative
+	s.releaseTask(taskID, 1)
+	s.releaseTask(taskID, 1) // releasing twice must not go negative
 	if s.workers[1].inFlight != 0 {
 		t.Fatalf("inFlight = %d, want 0", s.workers[1].inFlight)
 	}

@@ -60,6 +60,15 @@ service CoordinatorService {
   // Sends a signal to a run: delivered to a step waiting for it, or kept
   // until one does.
   rpc SignalWorkflow (SignalRequest) returns (SignalResponse) {}
+
+  // Workflows as code (docs/adr/0007-workflows-as-code.md). A process with
+  // the functions isn't called: it asks for turns, through the API.
+  //
+  // Says that a process is alive and what it has, and waits a while for more.
+  rpc PollCode (PollCodeRequest) returns (PollCodeResponse) {}
+  // Starts a step that goes on without the process: a wait, or a task.
+  rpc StartCodeStep (StartCodeStepRequest) returns (StartCodeStepResponse) {}
+  rpc EndCodeTurn (EndCodeTurnRequest) returns (EndCodeTurnResponse) {}
 }
 
 message ClientTaskRequest {
@@ -205,4 +214,63 @@ message SignalRequest {
 
 message SignalResponse {
   bool delivered = 1;      // false: no step waits for it yet; it is kept
+}
+
+message PollCodeRequest {
+  string namespace = 1;
+  string app = 2;
+  string instance = 3;               // tells processes of the app apart
+  repeated CodeVersion serves = 4;
+  int32 slots = 5;                   // turns it takes at once
+  repeated HeldTask held = 6;        // the turns it has
+  double wait_seconds = 7;
+  bool draining = 8;                 // it takes no more turns
+  bool gone = 9;                     // it closed its connection: is it dead?
+}
+
+message CodeVersion {
+  string workflow = 1;
+  int32 version = 2;
+}
+
+message PollCodeResponse {
+  repeated HeldTask turns = 1;
+}
+
+message StartCodeStepRequest {
+  string task_id = 1;                // the turn's
+  int32 attempt = 2;
+  string namespace = 3;
+  int32 number = 4;
+  string kind = 5;                   // sleep, approval, signal or task
+  string name = 6;
+  string call = 7;
+  string args_hash = 8;
+  bool has_undo = 9;
+  double seconds = 10;               // sleep: how long; others: the time limit
+  string message = 11;               // approval: the question
+  string signal = 12;                // signal: its name
+  bytes task_json = 13;              // task: as in ClientTaskRequest
+}
+
+message StartCodeStepResponse {
+  bool cancelled = 1;                // the run is being cancelled: nothing was started
+  string conflict = 2;               // the step the journal has instead, if it is another
+}
+
+message EndCodeTurnRequest {
+  string task_id = 1;
+  int32 attempt = 2;
+  string namespace = 3;
+  // waiting, completed, failed, undone (after compensating), diverged (the
+  // code no longer matches the journal) or released (the process stops).
+  string outcome = 4;
+  string error = 5;
+  bytes result_json = 6;
+  repeated int32 waiting = 7;        // for these steps
+  double wake_seconds = 8;           // or this long, if not 0
+}
+
+message EndCodeTurnResponse {
+  bool cancelled = 1;                // not completed: the run is being cancelled
 }

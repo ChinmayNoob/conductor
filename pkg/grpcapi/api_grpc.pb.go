@@ -215,6 +215,9 @@ const (
 	CoordinatorService_GetTaskOutput_FullMethodName    = "/grpcapi.CoordinatorService/GetTaskOutput"
 	CoordinatorService_DecideStep_FullMethodName       = "/grpcapi.CoordinatorService/DecideStep"
 	CoordinatorService_SignalWorkflow_FullMethodName   = "/grpcapi.CoordinatorService/SignalWorkflow"
+	CoordinatorService_PollCode_FullMethodName         = "/grpcapi.CoordinatorService/PollCode"
+	CoordinatorService_StartCodeStep_FullMethodName    = "/grpcapi.CoordinatorService/StartCodeStep"
+	CoordinatorService_EndCodeTurn_FullMethodName      = "/grpcapi.CoordinatorService/EndCodeTurn"
 )
 
 // CoordinatorServiceClient is the client API for CoordinatorService service.
@@ -238,6 +241,14 @@ type CoordinatorServiceClient interface {
 	// Sends a signal to a run: delivered to a step waiting for it, or kept
 	// until one does.
 	SignalWorkflow(ctx context.Context, in *SignalRequest, opts ...grpc.CallOption) (*SignalResponse, error)
+	// Workflows as code (docs/adr/0007-workflows-as-code.md). A process with
+	// the functions isn't called: it asks for turns, through the API.
+	//
+	// Says that a process is alive and what it has, and waits a while for more.
+	PollCode(ctx context.Context, in *PollCodeRequest, opts ...grpc.CallOption) (*PollCodeResponse, error)
+	// Starts a step that goes on without the process: a wait, or a task.
+	StartCodeStep(ctx context.Context, in *StartCodeStepRequest, opts ...grpc.CallOption) (*StartCodeStepResponse, error)
+	EndCodeTurn(ctx context.Context, in *EndCodeTurnRequest, opts ...grpc.CallOption) (*EndCodeTurnResponse, error)
 }
 
 type coordinatorServiceClient struct {
@@ -348,6 +359,36 @@ func (c *coordinatorServiceClient) SignalWorkflow(ctx context.Context, in *Signa
 	return out, nil
 }
 
+func (c *coordinatorServiceClient) PollCode(ctx context.Context, in *PollCodeRequest, opts ...grpc.CallOption) (*PollCodeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PollCodeResponse)
+	err := c.cc.Invoke(ctx, CoordinatorService_PollCode_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *coordinatorServiceClient) StartCodeStep(ctx context.Context, in *StartCodeStepRequest, opts ...grpc.CallOption) (*StartCodeStepResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StartCodeStepResponse)
+	err := c.cc.Invoke(ctx, CoordinatorService_StartCodeStep_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *coordinatorServiceClient) EndCodeTurn(ctx context.Context, in *EndCodeTurnRequest, opts ...grpc.CallOption) (*EndCodeTurnResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EndCodeTurnResponse)
+	err := c.cc.Invoke(ctx, CoordinatorService_EndCodeTurn_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CoordinatorServiceServer is the server API for CoordinatorService service.
 // All implementations must embed UnimplementedCoordinatorServiceServer
 // for forward compatibility.
@@ -369,6 +410,14 @@ type CoordinatorServiceServer interface {
 	// Sends a signal to a run: delivered to a step waiting for it, or kept
 	// until one does.
 	SignalWorkflow(context.Context, *SignalRequest) (*SignalResponse, error)
+	// Workflows as code (docs/adr/0007-workflows-as-code.md). A process with
+	// the functions isn't called: it asks for turns, through the API.
+	//
+	// Says that a process is alive and what it has, and waits a while for more.
+	PollCode(context.Context, *PollCodeRequest) (*PollCodeResponse, error)
+	// Starts a step that goes on without the process: a wait, or a task.
+	StartCodeStep(context.Context, *StartCodeStepRequest) (*StartCodeStepResponse, error)
+	EndCodeTurn(context.Context, *EndCodeTurnRequest) (*EndCodeTurnResponse, error)
 	mustEmbedUnimplementedCoordinatorServiceServer()
 }
 
@@ -408,6 +457,15 @@ func (UnimplementedCoordinatorServiceServer) DecideStep(context.Context, *Decide
 }
 func (UnimplementedCoordinatorServiceServer) SignalWorkflow(context.Context, *SignalRequest) (*SignalResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SignalWorkflow not implemented")
+}
+func (UnimplementedCoordinatorServiceServer) PollCode(context.Context, *PollCodeRequest) (*PollCodeResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PollCode not implemented")
+}
+func (UnimplementedCoordinatorServiceServer) StartCodeStep(context.Context, *StartCodeStepRequest) (*StartCodeStepResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StartCodeStep not implemented")
+}
+func (UnimplementedCoordinatorServiceServer) EndCodeTurn(context.Context, *EndCodeTurnRequest) (*EndCodeTurnResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method EndCodeTurn not implemented")
 }
 func (UnimplementedCoordinatorServiceServer) mustEmbedUnimplementedCoordinatorServiceServer() {}
 func (UnimplementedCoordinatorServiceServer) testEmbeddedByValue()                            {}
@@ -610,6 +668,60 @@ func _CoordinatorService_SignalWorkflow_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CoordinatorService_PollCode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PollCodeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoordinatorServiceServer).PollCode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CoordinatorService_PollCode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoordinatorServiceServer).PollCode(ctx, req.(*PollCodeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CoordinatorService_StartCodeStep_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartCodeStepRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoordinatorServiceServer).StartCodeStep(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CoordinatorService_StartCodeStep_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoordinatorServiceServer).StartCodeStep(ctx, req.(*StartCodeStepRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CoordinatorService_EndCodeTurn_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EndCodeTurnRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoordinatorServiceServer).EndCodeTurn(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CoordinatorService_EndCodeTurn_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoordinatorServiceServer).EndCodeTurn(ctx, req.(*EndCodeTurnRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CoordinatorService_ServiceDesc is the grpc.ServiceDesc for CoordinatorService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -656,6 +768,18 @@ var CoordinatorService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SignalWorkflow",
 			Handler:    _CoordinatorService_SignalWorkflow_Handler,
+		},
+		{
+			MethodName: "PollCode",
+			Handler:    _CoordinatorService_PollCode_Handler,
+		},
+		{
+			MethodName: "StartCodeStep",
+			Handler:    _CoordinatorService_StartCodeStep_Handler,
+		},
+		{
+			MethodName: "EndCodeTurn",
+			Handler:    _CoordinatorService_EndCodeTurn_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

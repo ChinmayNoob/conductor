@@ -49,11 +49,15 @@ type Detail struct {
 	From     *uuid.UUID `json:"from,omitempty"`
 	FromStep string     `json:"from_step,omitempty"`
 
+	// Steps of code: what they are, and what they do. For its tasks, see
+	// below; Due is also for step.retrying.
+	Kind string `json:"kind,omitempty"` // run, sleep, approval, signal or task
+
 	Items         int        `json:"items,omitempty"`           // step.fanned_out
 	NothingToUndo bool       `json:"nothing_to_undo,omitempty"` // step.compensated
 	Due           *time.Time `json:"due,omitempty"`             // task.retrying: not before
 	Signal        string     `json:"signal,omitempty"`          // signal.received
-	// Agents, and their tasks.
+	// Agents, and their tasks. The turns of code have a number and a role too.
 	Turn      int    `json:"turn,omitempty"`
 	Phase     string `json:"phase,omitempty"`
 	ToolCalls int    `json:"tool_calls,omitempty"`
@@ -106,6 +110,10 @@ type Step struct {
 	Wait  *Wait
 	// InheritedFrom is the run whose result a forked run took over.
 	InheritedFrom *uuid.UUID
+	// Of a step of code: how often its function was called, and when it will
+	// be again after it failed.
+	Attempt int
+	RetryAt *time.Time
 }
 
 type Item struct {
@@ -274,6 +282,10 @@ func (r *Run) applyStep(e *Entry, what string) {
 	r.follow(&s.Item, e)
 	if d := e.Detail; d.Wait != "" {
 		s.Wait = &Wait{Kind: d.Wait, Message: d.Message, Deadline: d.Deadline, Decision: d.Decision, By: d.By}
+	}
+	s.Attempt, s.RetryAt = max(s.Attempt, e.Attempt), nil
+	if what == "retrying" {
+		s.RetryAt = e.Detail.Due
 	}
 	if what == "inherited" {
 		s.InheritedFrom = e.Detail.From

@@ -3,6 +3,7 @@ package coordinator
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -84,6 +85,7 @@ func (s *Server) lead(ctx context.Context, sess *db.LeaderSession, epoch int64) 
 	s.epoch, s.electedAt = epoch, time.Now()
 	s.fencedOut = make(chan struct{})
 	fencedOut := s.fencedOut
+	s.leading = leadCtx
 	s.mu.Unlock()
 
 	// Set up in the background: the session must be pinged meanwhile, or
@@ -150,6 +152,7 @@ watch:
 		s.mu.Lock()
 		s.epoch, s.ready = 0, false
 		s.mu.Unlock()
+		s.wakeCode("")
 	}
 	// Otherwise hand over cleanly: stop dispatching, but let the tasks on their
 	// way to workers arrive, and record it, while this coordinator still leads.
@@ -158,6 +161,7 @@ watch:
 	s.mu.Lock()
 	s.epoch, s.ready = 0, false
 	s.mu.Unlock()
+	s.wakeCode("") // they are turned away now
 	s.resetState()
 }
 
@@ -294,6 +298,13 @@ func (s *Server) rebuild(ctx context.Context) {
 	s.mu.Lock()
 	for _, r := range records {
 		if r.Status == "unhealthy" {
+			continue
+		}
+		if strings.HasPrefix(r.Address, codeAddress) {
+			s.workers[uint32(r.ID)] = &Worker{
+				ID: uint32(r.ID), Address: r.Address, LastSeen: r.LastSeen, IsHealthy: true, ListsTasks: true,
+				Draining: r.Status == "draining", Slots: max(r.Slots, 1), Labels: r.Labels,
+			}
 			continue
 		}
 		conn, err := s.opts.Dial(r.Address)

@@ -51,8 +51,19 @@ func (e *Entry) stepText(what string) string {
 	name := e.name()
 	switch what {
 	case "started":
+		if e.Attempt > 1 {
+			return fmt.Sprintf("%s: attempt %d started", name, e.Attempt)
+		}
 		return name + " started"
+	case "retrying":
+		return fmt.Sprintf("%s: attempt %d failed and will be tried again", name, e.Attempt) + e.reason()
 	case "waiting":
+		if e.Detail.Wait == "sleep" {
+			if e.Detail.Deadline == nil {
+				return name + " sleeps"
+			}
+			return name + " sleeps until " + e.Detail.Deadline.UTC().Format("2 Jan 2006 15:04:05 UTC")
+		}
 		if e.Detail.Wait == "signal" {
 			return fmt.Sprintf("%s waits for the signal %q", name, e.Detail.Message)
 		}
@@ -90,6 +101,8 @@ func (e *Entry) decision() string {
 	switch {
 	case e.Detail.Decision == "CANCELLED":
 		return "stopped waiting"
+	case e.Detail.Wait == "sleep":
+		return "woke up"
 	case e.Detail.Decision == "FAILED" && signal:
 		return "gave up waiting" + e.reason()
 	case e.Detail.Decision == "FAILED":
@@ -101,6 +114,9 @@ func (e *Entry) decision() string {
 }
 
 func (e *Entry) taskText(what string) string {
+	if e.Detail.Role == "turn" {
+		return e.turnText(what)
+	}
 	name := e.name()
 	if e.Undo {
 		name = "undoing " + name
@@ -133,6 +149,29 @@ func (e *Entry) taskText(what string) string {
 		return name + ": cancelled"
 	}
 	return name + ": " + attempt + " " + what + e.reason()
+}
+
+// turnText is about a turn of code: a process has the run, from where the
+// function was to where it has to wait.
+func (e *Entry) turnText(what string) string {
+	name := fmt.Sprintf("turn %d: ", e.Detail.Turn)
+	switch what {
+	case "queued":
+		return name + "waits for a process"
+	case "picked":
+		return name + "handed out"
+	case "started":
+		return fmt.Sprintf("%sprocess %d goes on with the function", name, e.WorkerID)
+	case "completed":
+		return name + "over"
+	case "failed":
+		return name + "its process was lost" + e.reason()
+	case "requeued":
+		return name + "handed back"
+	case "cancelled":
+		return name + "not needed any more"
+	}
+	return name + what
 }
 
 func (e *Entry) agentText(what string) string {

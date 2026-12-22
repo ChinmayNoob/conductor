@@ -68,25 +68,33 @@ func (s *Server) startWorkflow(ctx context.Context, q *db.DB, ns, name string, v
 	if err != nil {
 		return uuid.Nil, false, status.Error(codes.Internal, "stored workflow definition is invalid")
 	}
-	inputs, err := def.PrepareInputs(input)
-	if err != nil {
-		return uuid.Nil, false, status.Error(codes.InvalidArgument, "invalid workflow input: "+err.Error())
-	}
-	return s.createRun(ctx, q, def, inputs, db.NewWorkflow{
+	n := db.NewWorkflow{
 		Namespace:         ns,
 		Name:              name,
 		DefinitionVersion: stored.Version,
 		Definition:        stored.Spec,
 		IdempotencyKey:    idemKey,
-	})
+	}
+	if n.Input, err = prepareInput(def, input); err != nil {
+		return uuid.Nil, false, status.Error(codes.InvalidArgument, "invalid workflow input: "+err.Error())
+	}
+	return s.createRun(ctx, q, def, n)
+}
+
+func prepareInput(def *workflow.Definition, raw json.RawMessage) (json.RawMessage, error) {
+	if def.Code != nil {
+		return def.PrepareCodeInput(raw)
+	}
+	inputs, err := def.PrepareInputs(raw)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(inputs)
 }
 
 // createRun stores a new run, once it is known what it is to do.
-func (s *Server) createRun(ctx context.Context, q *db.DB, def *workflow.Definition, inputs map[string]string, n db.NewWorkflow) (uuid.UUID, bool, error) {
-	var err error
-	if n.Input, err = json.Marshal(inputs); err != nil {
-		return uuid.Nil, false, status.Error(codes.Internal, err.Error())
-	}
+func (s *Server) createRun(ctx context.Context, q *db.DB, def *workflow.Definition, n db.NewWorkflow) (uuid.UUID, bool, error) {
+	n.Code = def.Code != nil
 	for _, st := range def.Steps {
 		n.Steps = append(n.Steps, st.Name)
 	}
@@ -152,6 +160,7 @@ func (s *Server) reconcileNow(ctx context.Context, wfID uuid.UUID) {
 	var finished db.WorkflowStatus // set when this pass ends the run
 	compensations := 0
 	namespace := ""
+	var code codePass
 	// Steps whose task Postgres refused to store. The refusal undid the whole
 	// transaction, so it is run again with these steps failed.
 	refused := make(map[string]error)
@@ -159,6 +168,7 @@ func (s *Server) reconcileNow(ctx context.Context, wfID uuid.UUID) {
 	advance := func(tx *db.DB) error {
 		// A transaction that is run again starts over.
 		toKill, spans, createdTasks, finished, compensations = nil, nil, false, "", 0
+		code = codePass{}
 		wf, err := tx.LockWorkflow(ctx, wfID)
 		if err != nil || wf == nil || wf.Status.Terminal() {
 			return err
@@ -171,6 +181,11 @@ func (s *Server) reconcileNow(ctx context.Context, wfID uuid.UUID) {
 		def, err := workflow.FromJSON(wf.Definition)
 		if err != nil {
 			return fmt.Errorf("invalid definition snapshot: %w", err)
+		}
+		if def.Code != nil {
+			code, err = s.advanceCode(ctx, tx, wf, def)
+			toKill, createdTasks, finished = code.toKill, code.createdTask, code.finished
+			return err
 		}
 		var inputs map[string]string
 		if err := json.Unmarshal(wf.Input, &inputs); err != nil {
@@ -473,6 +488,9 @@ func (s *Server) reconcileNow(ctx context.Context, wfID uuid.UUID) {
 	}
 	if createdTasks {
 		s.wakeDispatcher()
+	}
+	if code.wake != "" {
+		s.wakeCode(code.wake)
 	}
 }
 

@@ -87,6 +87,7 @@ type NewWorkflow struct {
 	IdempotencyKey    string
 	TraceParent       string
 	Fork              *Fork // nil for a run that starts from the beginning
+	Code              bool  // it is code, and finds its steps itself
 }
 
 // Fork is where a run that branches off from another starts.
@@ -94,6 +95,7 @@ type Fork struct {
 	From    uuid.UUID
 	Step    string
 	Inherit []string // steps whose results it takes over
+	Steps   int      // a run of code instead takes over this many, the first ones
 }
 
 // CreateWorkflow inserts a run and its PENDING steps. If the idempotency key
@@ -132,6 +134,13 @@ func (db *DB) CreateWorkflow(ctx context.Context, n NewWorkflow) (wf *Workflow, 
 			return err
 		}
 		created = true
+		if n.Code {
+			var from *uuid.UUID
+			if n.Fork != nil {
+				from = &fork.From
+			}
+			return tx.CreateCodeRun(ctx, wf.ID, from, fork.Steps)
+		}
 		for i, name := range n.Steps {
 			if slices.Contains(fork.Inherit, name) {
 				if err := tx.inheritStep(ctx, wf.ID, i, name, fork.From); err != nil {
@@ -366,7 +375,19 @@ type StepState struct {
 	// InheritedFrom is the run that did the step's work, if a forked run
 	// took over its result.
 	InheritedFrom *uuid.UUID
+	// Steps of code (see code.go). Kind is empty for all others.
+	Kind        string
+	Call        string
+	Attempt     int
+	RetryAt     *time.Time
+	HasUndo     bool
+	Result      json.RawMessage // empty if it is larger than maxShownResult
+	ResultBytes int
 }
+
+// maxShownResult is how large a step's result may be to be shown with the run.
+// A view of thousands of steps shouldn't carry megabytes.
+const maxShownResult = 16 << 10
 
 // stepOutputs are a step's outputs, wherever they come from: its task (t),
 // itself (s: a decision, or what its items came to) or its agent (a).
@@ -380,18 +401,20 @@ func (db *DB) GetStepStates(ctx context.Context, workflowID uuid.UUID) ([]*StepS
 		        CASE WHEN s.wait_kind IS NOT NULL THEN COALESCE(s.decision, '')
 		             WHEN a.id IS NOT NULL THEN CASE WHEN a.status = 'RUNNING' THEN 'STARTED' ELSE a.status END
 		             ELSE COALESCE(t.status::text, '') END,
-		        COALESCE(t.error_message, s.decision_error, a.error_message, ''),
+		        COALESCE(t.error_message, s.decision_error, a.error_message, s.error_message, ''),
 		        `+stepOutputs+`,
 		        COALESCE(c.status::text, ''),
 		        COALESCE(s.wait_kind, ''), COALESCE(s.wait_message, s.wait_signal, ''), s.wait_deadline,
 		        COALESCE(s.decided_by, ''), s.agent_run_id, COALESCE(t.cancel_requested, false),
-		        COALESCE(a.turn, 0), COALESCE(a.phase, ''), COALESCE(a.tool_calls, 0), s.inherited_from
+		        COALESCE(a.turn, 0), COALESCE(a.phase, ''), COALESCE(a.tool_calls, 0), s.inherited_from,
+		        COALESCE(s.kind, ''), COALESCE(s.call, ''), s.attempt, s.retry_at, s.has_undo,
+		        CASE WHEN octet_length(s.result::text) <= $2 THEN s.result END, COALESCE(octet_length(s.result::text), 0)
 		 FROM workflow_steps s
 		 LEFT JOIN tasks t ON t.id = s.task_id
 		 LEFT JOIN tasks c ON c.id = s.compensation_task_id
 		 LEFT JOIN agent_runs a ON a.id = s.agent_run_id
 		 WHERE s.workflow_id = $1
-		 ORDER BY s.step_number`, workflowID)
+		 ORDER BY s.step_number`, workflowID, maxShownResult)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load step states: %w", err)
 	}
@@ -400,12 +423,15 @@ func (db *DB) GetStepStates(ctx context.Context, workflowID uuid.UUID) ([]*StepS
 	var out []*StepState
 	for rows.Next() {
 		s := &StepState{}
+		var result nullJSON
 		if err := rows.Scan(&s.ID, &s.WorkflowID, &s.StepNumber, &s.Name, &s.TaskID, &s.CompensationTaskID,
 			&s.Status, &s.CreatedAt, &s.UpdatedAt, &s.TaskStatus, &s.TaskError, &s.Outputs,
 			&s.CompensationStatus, &s.WaitKind, &s.WaitMessage, &s.WaitDeadline, &s.DecidedBy, &s.AgentRunID, &s.CancelRequested,
-			&s.AgentTurn, &s.AgentPhase, &s.AgentToolCalls, &s.InheritedFrom); err != nil {
+			&s.AgentTurn, &s.AgentPhase, &s.AgentToolCalls, &s.InheritedFrom,
+			&s.Kind, &s.Call, &s.Attempt, &s.RetryAt, &s.HasUndo, &result, &s.ResultBytes); err != nil {
 			return nil, err
 		}
+		s.Result = result.RawMessage
 		out = append(out, s)
 	}
 	return out, rows.Err()

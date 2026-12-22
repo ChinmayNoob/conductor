@@ -95,6 +95,11 @@ shows if that ever goes back to none.
   hung, and release its lock late.
 - A ping that started just as its leader stepped down waited forever, and
   leaked its goroutine. One world in 300 met that moment.
+- A process with a workflow as code froze, and the leader changed before the
+  30 seconds were over after which it counts as dead. The new leader didn't
+  know the process, so it never missed it, and the run hung. This was found
+  while workflows as code were written, by the first storm that froze a
+  process on purpose.
 
 ## Consequences
 

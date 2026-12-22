@@ -255,13 +255,21 @@ func (w *World) exchange(ctx context.Context, p *process, address, message strin
 		return errRefused
 	}
 
-	callCtx, cancel := context.WithCancel(to.ctx)
-	defer cancel()
+	callCtx, hangUp := context.WithCancel(to.ctx)
+	defer func() {
+		if p.isDead() && w.vanished(p.node) {
+			// Nobody tells the other side that the caller's machine is off.
+			go func() { <-w.alarm(silence).C; hangUp() }()
+			return
+		}
+		hangUp()
+	}()
 	if d, ok := ctx.Deadline(); ok {
 		// The server learns how much time is left, so its deadline is a moment
 		// later than the caller's.
+		var cancel context.CancelFunc
 		callCtx, cancel = context.WithDeadline(callCtx, d.Add(time.Millisecond))
-		defer cancel()
+		context.AfterFunc(callCtx, cancel)
 	}
 	done := make(chan bool, 1)
 	go func() {

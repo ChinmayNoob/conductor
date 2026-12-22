@@ -92,6 +92,16 @@ BEGIN
 END $$;
 CREATE TRIGGER sim_check_task AFTER UPDATE ON tasks FOR EACH ROW EXECUTE FUNCTION sim.check_task();
 
+-- A run of code is one process's at a time.
+CREATE FUNCTION sim.check_turn() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT FROM tasks WHERE workflow_id = NEW.workflow_id AND type = 'code' AND id <> NEW.id AND status IN ('QUEUED', 'STARTED')) THEN
+        PERFORM sim.violated(NEW.workflow_id::text, 'a turn began while there was another');
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER sim_check_turn AFTER INSERT ON tasks FOR EACH ROW WHEN (NEW.type = 'code') EXECUTE FUNCTION sim.check_turn();
+
 CREATE FUNCTION sim.check_limits() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE over record;
 BEGIN

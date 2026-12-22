@@ -119,13 +119,15 @@ func makePlan(seed uint64, shape shape) Plan {
 }
 
 func pickTarget(r *rand.Rand, s shape) string {
-	switch n := r.IntN(10); {
+	switch n := r.IntN(12); {
 	case n < 4:
 		return "leader"
 	case n < 5:
 		return fmt.Sprintf("coord-%d", 1+r.IntN(s.coordinators))
 	case n < 9:
 		return fmt.Sprintf("worker-%d", 1+r.IntN(len(s.slots)))
+	case n < 11:
+		return fmt.Sprintf("code-%d", 1+r.IntN(s.code))
 	}
 	return fmt.Sprintf("api-%d", 1+r.IntN(s.apis))
 }

@@ -223,11 +223,11 @@ func (w *World) exchange(ctx context.Context, p *process, address, message strin
 	}
 	lost := w.unlucky(from, n.name, message)
 	if lost == 1 {
-		w.debug(from, "-> %s: %s: lost on the way", n.name, label)
+		p.tell("-> %s: %s: lost on the way", n.name, label)
 		return errReset
 	}
 	if err := w.travel(ctx, p, from, n.name, message, 0, ordinary); err != nil {
-		w.debug(from, "-> %s: %s: %v", n.name, label, err)
+		p.tell("-> %s: %s: %v", n.name, label, err)
 		return err
 	}
 	w.mu.Lock()
@@ -272,23 +272,23 @@ func (w *World) exchange(ctx context.Context, p *process, address, message strin
 	case p.isDead():
 		return errDead
 	case to.isDead():
-		w.debug(from, "-> %s: %s: it died before it answered", n.name, label)
+		p.tell("-> %s: %s: it died before it answered", n.name, label)
 		return errReset
 	case ctx.Err() != nil:
-		w.debug(from, "-> %s: %s: %v", n.name, label, ctx.Err())
+		p.tell("-> %s: %s: %v", n.name, label, ctx.Err())
 		return ctx.Err()
 	case !listening:
 		return errRefused
 	}
 	if lost == 2 {
-		w.debug(from, "-> %s: %s: the answer was lost", n.name, label)
+		p.tell("-> %s: %s: the answer was lost", n.name, label)
 		return errReset
 	}
 	if err := w.travel(ctx, p, n.name, from, message, 0, ordinary); err != nil {
-		w.debug(from, "-> %s: %s: answered, but %v", n.name, label, err)
+		p.tell("-> %s: %s: answered, but %v", n.name, label, err)
 		return err
 	}
-	w.debug(from, "-> %s: %s: ok", n.name, label)
+	p.tell("-> %s: %s: ok", n.name, label)
 	return nil
 }
 

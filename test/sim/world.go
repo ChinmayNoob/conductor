@@ -484,6 +484,14 @@ func (w *World) debug(who, format string, args ...any) {
 	w.note(who, fmt.Sprintf(format, args...), true)
 }
 
+// tell writes down what p notices, unless it is dead: nobody hears it then,
+// and what its goroutines still try, and in which order, is chance.
+func (p *process) tell(format string, args ...any) {
+	if !p.isDead() {
+		p.w.debug(p.node.name, format, args...)
+	}
+}
+
 // sorted returns the lines with those of one moment in a fixed order: which
 // of them came first says nothing.
 func (t *trace) sorted() []traceLine {
@@ -524,6 +532,9 @@ func (h *logHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 }
 
 func (h *logHandler) Handle(_ context.Context, r slog.Record) error {
+	if h.p.isDead() {
+		return nil // see tell
+	}
 	var b strings.Builder
 	b.WriteString(r.Message)
 	b.WriteString(h.attrs)
@@ -532,6 +543,6 @@ func (h *logHandler) Handle(_ context.Context, r slog.Record) error {
 		return true
 	})
 	// What a dead process still says, nobody hears.
-	h.w.note(h.p.node.name, b.String(), r.Level < slog.LevelInfo || h.p.isDead())
+	h.w.note(h.p.node.name, b.String(), r.Level < slog.LevelInfo)
 	return nil
 }

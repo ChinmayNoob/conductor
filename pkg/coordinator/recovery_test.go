@@ -22,7 +22,7 @@ import (
 // newLeader returns a leading Server on an empty database, without its
 // background loops. Its workers (1 and 2) have just sent a heartbeat, and
 // every dispatch to them fails. Skipped without CONDUCTOR_TEST_DATABASE_URL.
-func newLeader(t *testing.T) *Server {
+func newLeader(t testing.TB) *Server {
 	t.Helper()
 	base := os.Getenv("CONDUCTOR_TEST_DATABASE_URL")
 	if base == "" {
@@ -80,7 +80,7 @@ func (unreachableWorker) SubmitTask(context.Context, *grpcapi.TaskRequest, ...gr
 	return nil, status.Error(codes.DeadlineExceeded, "slow network")
 }
 
-func check(t *testing.T, err error) {
+func check(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)

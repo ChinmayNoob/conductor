@@ -20,7 +20,7 @@
             "type": "string"
           },
           "role": {
-            "description": "llm or tool.",
+            "description": "llm, tool, or list for an MCP server's tools.",
             "type": "string"
           },
           "status": {
@@ -44,6 +44,40 @@
           "command",
           "status",
           "attempt"
+        ],
+        "type": "object"
+      },
+      "AgentMCP": {
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "timeout": {
+            "description": "Requests may also use a number of seconds.",
+            "example": "1m30s",
+            "type": "string"
+          },
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       },
@@ -138,6 +172,12 @@
           },
           "max_turns": {
             "type": "integer"
+          },
+          "mcp": {
+            "items": {
+              "$ref": "#/components/schemas/AgentMCP"
+            },
+            "type": "array"
           },
           "model": {
             "type": "string"
@@ -456,6 +496,9 @@
           "llm": {
             "$ref": "#/components/schemas/LLMSpec"
           },
+          "mcp": {
+            "$ref": "#/components/schemas/MCPSpec"
+          },
           "run": {
             "type": "string"
           },
@@ -567,6 +610,9 @@
           },
           "max_retries": {
             "type": "integer"
+          },
+          "mcp": {
+            "$ref": "#/components/schemas/MCPSpec"
           },
           "priority": {
             "type": "integer"
@@ -857,6 +903,45 @@
           "address",
           "epoch"
         ],
+        "type": "object"
+      },
+      "MCPSpec": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "coerce": {
+            "type": "boolean"
+          },
+          "command": {
+            "type": "string"
+          },
+          "for_agent": {
+            "type": "boolean"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "list": {
+            "type": "boolean"
+          },
+          "only": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "ModelMessage": {
@@ -1274,6 +1359,9 @@
           "llm": {
             "$ref": "#/components/schemas/LLMSpec"
           },
+          "mcp": {
+            "$ref": "#/components/schemas/MCPSpec"
+          },
           "name": {
             "type": "string"
           },
@@ -1631,6 +1719,9 @@
           },
           "max_retries": {
             "type": "integer"
+          },
+          "mcp": {
+            "$ref": "#/components/schemas/MCPSpec"
           },
           "priority": {
             "type": "integer"

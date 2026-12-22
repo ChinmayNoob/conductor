@@ -135,7 +135,7 @@ worker:
   # so other work never lands there: for expensive pools, and for pools
   # that scale from zero.
   dedicated: false
-  # Limit the task types the pool runs (shell, http, llm); empty means all.
+  # Limit the task types the pool runs (shell, http, llm, mcp); empty means all.
   taskTypes: []
   # Worker environment variables tasks may see (nothing else is passed on).
   passEnv: []

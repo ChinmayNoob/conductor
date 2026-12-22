@@ -433,6 +433,8 @@ func (s *Server) createStepTask(ctx context.Context, tx *db.DB, wf *db.Workflow,
 		detail = spec.K8s
 	case spec.LLM != nil:
 		detail = spec.LLM
+	case spec.MCP != nil:
+		detail = spec.MCP
 	}
 	if detail != nil {
 		b, err := json.Marshal(detail)

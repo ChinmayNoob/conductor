@@ -38,6 +38,7 @@ const (
 	TypeContainer = "container"
 	TypeK8s       = "k8s" // a Kubernetes pod
 	TypeLLM       = "llm"
+	TypeMCP       = "mcp" // a tool of an MCP server
 	// Waiting steps run no task: they wait for a person or a signal.
 	TypeApproval = "approval"
 	TypeSignal   = "signal"
@@ -87,6 +88,7 @@ type Action struct {
 	Container *ContainerSpec    `yaml:"container,omitempty" json:"container,omitempty"`
 	K8s       *K8sSpec          `yaml:"k8s,omitempty" json:"k8s,omitempty"`
 	LLM       *LLMSpec          `yaml:"llm,omitempty" json:"llm,omitempty"`
+	MCP       *MCPSpec          `yaml:"mcp,omitempty" json:"mcp,omitempty"`
 	Approval  *ApprovalSpec     `yaml:"approval,omitempty" json:"approval,omitempty"`
 	Signal    *SignalSpec       `yaml:"signal,omitempty" json:"signal,omitempty"`
 	Agent     *AgentSpec        `yaml:"agent,omitempty" json:"agent,omitempty"`
@@ -140,6 +142,7 @@ type AgentSpec struct {
 	System      string      `yaml:"system,omitempty" json:"system,omitempty"`
 	Prompt      string      `yaml:"prompt" json:"prompt"`
 	Tools       []AgentTool `yaml:"tools,omitempty" json:"tools,omitempty"`
+	MCP         []AgentMCP  `yaml:"mcp,omitempty" json:"mcp,omitempty"`               // servers whose tools it may also call
 	MaxTokens   int         `yaml:"max_tokens,omitempty" json:"max_tokens,omitempty"` // per model call
 	Temperature *float64    `yaml:"temperature,omitempty" json:"temperature,omitempty"`
 	// Limits on the whole run.
@@ -534,6 +537,15 @@ func (d *Definition) validateAction(a Action, where string, visibleSteps map[str
 		}
 		checkExpr("llm.prompt", a.LLM.Prompt)
 		checkExpr("llm.system", a.LLM.System)
+	case TypeMCP:
+		if a.MCP == nil {
+			add("mcp steps need 'mcp.tool' and 'mcp.url' or 'mcp.command'")
+			break
+		}
+		if err := ValidateMCP(a.MCP); err != nil {
+			add("mcp: %v", err)
+		}
+		eachString("mcp.arguments", a.MCP.Arguments, checkExpr)
 	case TypeApproval:
 		if a.Approval != nil {
 			if o := a.Approval.OnTimeout; o != "" && o != "approve" && o != "reject" {
@@ -563,7 +575,7 @@ func (d *Definition) validateAction(a Action, where string, visibleSteps map[str
 		checkExpr("agent.prompt", a.Agent.Prompt)
 		checkExpr("agent.system", a.Agent.System)
 	default:
-		add("unknown type %q (want shell, http, container, k8s, llm, approval, signal or agent)", a.Type)
+		add("unknown type %q (want shell, http, container, k8s, llm, mcp, approval, signal or agent)", a.Type)
 	}
 	// Each type has its own settings, and only those.
 	if own, ok := typeSettings[a.typ()]; ok {
@@ -589,7 +601,7 @@ func (d *Definition) validateAction(a Action, where string, visibleSteps map[str
 
 // typeSettings names the key holding each type's settings.
 var typeSettings = map[string]string{
-	TypeShell: "run", TypeHTTP: "http", TypeContainer: "container", TypeK8s: "k8s", TypeLLM: "llm",
+	TypeShell: "run", TypeHTTP: "http", TypeContainer: "container", TypeK8s: "k8s", TypeLLM: "llm", TypeMCP: "mcp",
 	TypeApproval: "approval", TypeSignal: "signal", TypeAgent: "agent",
 }
 
@@ -601,7 +613,7 @@ func (a Action) settings() []string {
 		set bool
 	}{
 		{"agent", a.Agent != nil}, {"approval", a.Approval != nil}, {"container", a.Container != nil},
-		{"http", a.HTTP != nil}, {"k8s", a.K8s != nil}, {"llm", a.LLM != nil}, {"run", a.Run != ""},
+		{"http", a.HTTP != nil}, {"k8s", a.K8s != nil}, {"llm", a.LLM != nil}, {"mcp", a.MCP != nil}, {"run", a.Run != ""},
 		{"signal", a.Signal != nil},
 	} {
 		if s.set {
@@ -743,6 +755,9 @@ func validateAgent(a *AgentSpec) error {
 				add("%s: parameters must be a JSON Schema with type: object", where)
 			}
 		}
+	}
+	if err := validateAgentMCP(a.MCP); err != nil {
+		errs = append(errs, err)
 	}
 	if a.MaxTurns < 0 || a.MaxTurns > 100 {
 		add("agent.max_turns must be between 1 and 100")

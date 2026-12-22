@@ -24,12 +24,13 @@ var (
 
 // Template describes a task. For a shell task, Command is run with `sh -c`.
 type Template struct {
-	Type              string                  `json:"type,omitempty"` // shell (default), http, container, k8s, llm
+	Type              string                  `json:"type,omitempty"` // shell (default), http, container, k8s, llm, mcp
 	Command           string                  `json:"command,omitempty"`
 	HTTP              *workflow.HTTPSpec      `json:"http,omitempty"`
 	Container         *workflow.ContainerSpec `json:"container,omitempty"`
 	K8s               *workflow.K8sSpec       `json:"k8s,omitempty"`
 	LLM               *workflow.LLMSpec       `json:"llm,omitempty"`
+	MCP               *workflow.MCPSpec       `json:"mcp,omitempty"`
 	Env               map[string]string       `json:"env,omitempty"`
 	Labels            map[string]string       `json:"labels,omitempty"` // a worker must have all of these
 	Queue             string                  `json:"queue,omitempty"`
@@ -87,8 +88,17 @@ func (t *Template) Validate() error {
 		if t.Command != "" {
 			add("llm tasks cannot have a command")
 		}
+	case workflow.TypeMCP:
+		if t.MCP == nil {
+			add("mcp tasks need mcp.tool and mcp.url or mcp.command")
+		} else if err := workflow.ValidateMCP(t.MCP); err != nil {
+			add("mcp: %v", err)
+		}
+		if t.Command != "" {
+			add("mcp tasks cannot have a command")
+		}
 	default:
-		add("unknown type %q (want shell, http, container, k8s or llm)", t.Type)
+		add("unknown type %q (want shell, http, container, k8s, llm or mcp)", t.Type)
 	}
 	// Each type takes its own settings, and only those.
 	var others []string
@@ -98,6 +108,7 @@ func (t *Template) Validate() error {
 	}{
 		{workflow.TypeHTTP, t.HTTP != nil}, {workflow.TypeContainer, t.Container != nil},
 		{workflow.TypeK8s, t.K8s != nil}, {workflow.TypeLLM, t.LLM != nil},
+		{workflow.TypeMCP, t.MCP != nil},
 	} {
 		if s.set && s.typ != t.typ() {
 			others = append(others, s.typ)
@@ -177,6 +188,10 @@ func (t *Template) NewTask(namespace string) (db.NewTask, error) {
 	case workflow.TypeLLM:
 		spec = t.LLM
 		n.Data = workflow.LLMSummary(t.LLM)
+	case workflow.TypeMCP:
+		spec = t.MCP
+		n.Data = workflow.MCPSummary(t.MCP)
+		t.Labels = workflow.MCPLabels(&t.MCP.MCPServer, t.Labels)
 	}
 	if spec != nil {
 		b, err := json.Marshal(spec)

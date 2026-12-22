@@ -23,7 +23,9 @@ import (
 //
 // An agent step's run lives in agent_runs: its conversation, turn and
 // phase. Each turn is one model call (an llm task) and then the tool calls
-// the model asked for (one shell task each). advanceAgent moves a run along
+// the model asked for (one shell or mcp task each). With MCP servers, a run
+// first asks them for their tools, and keeps the answer: its tools never
+// change under it. advanceAgent moves a run along
 // whenever one of its tasks finishes; it is idempotent and runs under the
 // run's row lock, so the sweep can call it after a failover too.
 //
@@ -44,6 +46,14 @@ type agentState struct {
 	RetryDelay time.Duration      `json:"retry_delay"`
 	Timeout    time.Duration      `json:"timeout"` // per model call
 	Labels     map[string]string  `json:"labels,omitempty"`
+	MCPTools   []mcpTool          `json:"mcp_tools,omitempty"` // what its MCP servers offer
+}
+
+// mcpTool is a tool of an MCP server, under the name the model knows.
+type mcpTool struct {
+	workflow.MCPTool
+	As     string `json:"as"`
+	Server int    `json:"server"` // index into Agent.MCP
 }
 
 const (
@@ -51,7 +61,8 @@ const (
 	llmRole         = "llm"
 )
 
-// startAgent creates an agent step's run and its first model call.
+// startAgent creates an agent step's run and its first tasks: the listings of
+// its MCP servers if it has any, otherwise its first model call.
 func (s *Server) startAgent(ctx context.Context, tx *db.DB, wf *db.Workflow, step *db.StepState, spec *workflow.TaskSpec) error {
 	st := agentState{
 		Name: step.Name, Agent: *spec.Agent, Env: spec.Env, Queue: spec.Queue, Priority: spec.Priority, Retries: spec.Retries,
@@ -71,11 +82,18 @@ func (s *Server) startAgent(ctx context.Context, tx *db.DB, wf *db.Workflow, ste
 		return err
 	}
 	deadline := time.Now().Add(time.Duration(st.Agent.MaxDuration))
+	phase := db.AgentThink
+	if len(st.Agent.MCP) > 0 {
+		phase = db.AgentTools
+	}
 	run, err := tx.CreateAgentRun(ctx, db.AgentRun{
-		Namespace: wf.Namespace, WorkflowID: wf.ID, StepID: step.ID, Spec: rawState, Messages: rawMsgs, Deadline: &deadline,
+		Namespace: wf.Namespace, WorkflowID: wf.ID, StepID: step.ID, Spec: rawState, Messages: rawMsgs, Deadline: &deadline, Phase: phase,
 	})
 	if err != nil {
 		return err
+	}
+	if phase == db.AgentTools {
+		return agentListTools(ctx, tx, wf, run, &st)
 	}
 	return s.agentModelCall(ctx, tx, wf, run, &st, msgs)
 }
@@ -89,6 +107,9 @@ func (s *Server) agentModelCall(ctx context.Context, tx *db.DB, wf *db.Workflow,
 			params = nil
 		}
 		tools = append(tools, llm.Tool{Name: t.Name, Description: t.Description, Parameters: params})
+	}
+	for _, t := range st.MCPTools {
+		tools = append(tools, llm.Tool{Name: t.As, Description: t.Description, Parameters: t.Parameters})
 	}
 	spec, err := json.Marshal(workflow.LLMSpec{
 		Model: st.Agent.Model, MaxTokens: st.Agent.MaxTokens, Temperature: st.Agent.Temperature,
@@ -115,9 +136,77 @@ func (s *Server) agentModelCall(ctx context.Context, tx *db.DB, wf *db.Workflow,
 // argEnvRe accepts argument names that make safe environment variable names.
 var argEnvRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 
+// agentTask is what all of a run's tool tasks share.
+func agentTask(wf *db.Workflow, run *db.AgentRun, st *agentState, typ, role, id string, labels map[string]string, timeout time.Duration) db.NewTask {
+	seed := toolSeed(run, id)
+	return db.NewTask{
+		Namespace: run.Namespace, Queue: st.Queue, Type: typ,
+		Requirements: task.Requirements(typ, labels),
+		Priority:     st.Priority, MaxRetries: st.Retries,
+		RetryDelaySeconds: max(1, int(math.Ceil(st.RetryDelay.Seconds()))),
+		TimeoutSeconds:    max(1, int(math.Ceil(timeout.Seconds()))),
+		WorkflowID:        &wf.ID, TraceParent: tracing.ChildOf(wf.TraceParent, seed),
+		AgentRunID: &run.ID, AgentTurn: run.Turn, AgentRole: role, ToolCallID: id,
+		IdempotencyKey: seed,
+	}
+}
+
+// agentListTools asks each of a run's MCP servers for its tools.
+func agentListTools(ctx context.Context, tx *db.DB, wf *db.Workflow, run *db.AgentRun, st *agentState) error {
+	for i := range st.Agent.MCP {
+		m := &st.Agent.MCP[i]
+		n := agentTask(wf, run, st, workflow.TypeMCP, db.AgentRoleList, m.Name, workflow.MCPLabels(&m.MCPServer, st.Labels), m.AgentTimeout())
+		n.IdempotencyKey = fmt.Sprintf("agent:%s:tools:%s", run.ID, m.Name)
+		n.TraceParent = tracing.ChildOf(wf.TraceParent, agentSeed(run.ID))
+		spec := workflow.MCPSpec{MCPServer: m.MCPServer, List: true, Only: m.Tools}
+		if err := createMCPTask(ctx, tx, n, spec, st.Env); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func createMCPTask(ctx context.Context, tx *db.DB, n db.NewTask, spec workflow.MCPSpec, env map[string]string) error {
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return err
+	}
+	n.Spec, n.Env, n.Data = raw, env, workflow.MCPSummary(&spec)
+	_, _, err = tx.CreateTask(ctx, n)
+	return err
+}
+
+var notToolNameRe = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
+
+// nameMCPTools gives a server's tools names the model APIs accept, unlike
+// any the run already has.
+func nameMCPTools(st *agentState, server int, tools []workflow.MCPTool) {
+	for _, t := range tools {
+		base := text.Truncate(st.Agent.MCP[server].Name+"__"+notToolNameRe.ReplaceAllString(t.Name, "_"), 60, "")
+		as := base
+		for n := 2; findTool(st, as) != nil; n++ {
+			as = fmt.Sprintf("%s_%d", base, n)
+		}
+		st.MCPTools = append(st.MCPTools, mcpTool{MCPTool: t, As: as, Server: server})
+	}
+}
+
 // agentToolCall creates the task for one tool call. The model's arguments
-// reach the command only through the environment.
-func agentToolCall(ctx context.Context, tx *db.DB, wf *db.Workflow, run *db.AgentRun, st *agentState, tool *workflow.AgentTool, call llm.ToolCall) error {
+// reach a command only through the environment.
+func agentToolCall(ctx context.Context, tx *db.DB, wf *db.Workflow, run *db.AgentRun, st *agentState, found *agentTool, call llm.ToolCall) error {
+	if m := found.mcp; m != nil {
+		server := &st.Agent.MCP[m.Server]
+		var args map[string]any
+		dec := json.NewDecoder(strings.NewReader(call.Arguments))
+		dec.UseNumber()
+		// Arguments that are no JSON object go on as none: the server's
+		// complaint reaches the model, which can correct itself.
+		_ = dec.Decode(&args)
+		n := agentTask(wf, run, st, workflow.TypeMCP, db.AgentRoleTool, call.ID, workflow.MCPLabels(&server.MCPServer, st.Labels), server.AgentTimeout())
+		return createMCPTask(ctx, tx, n, workflow.MCPSpec{
+			MCPServer: server.MCPServer, Tool: m.Name, Arguments: args, ForAgent: true}, st.Env)
+	}
+	tool := found.shell
 	env := make(map[string]string, len(st.Env)+8)
 	for k, v := range st.Env {
 		env[k] = v
@@ -144,16 +233,8 @@ func agentToolCall(ctx context.Context, tx *db.DB, wf *db.Workflow, run *db.Agen
 	if timeout <= 0 {
 		timeout = workflow.DefaultToolTimeout
 	}
-	n := db.NewTask{
-		Namespace: run.Namespace, Queue: st.Queue, Type: workflow.TypeShell, Data: tool.Run, Env: env,
-		Requirements: task.Requirements(workflow.TypeShell, st.Labels),
-		Priority:     st.Priority, MaxRetries: st.Retries,
-		RetryDelaySeconds: max(1, int(math.Ceil(st.RetryDelay.Seconds()))),
-		TimeoutSeconds:    max(1, int(math.Ceil(timeout.Seconds()))),
-		WorkflowID:        &wf.ID, TraceParent: tracing.ChildOf(wf.TraceParent, toolSeed(run, call.ID)),
-		AgentRunID: &run.ID, AgentTurn: run.Turn, AgentRole: db.AgentRoleTool, ToolCallID: call.ID,
-		IdempotencyKey: toolSeed(run, call.ID),
-	}
+	n := agentTask(wf, run, st, workflow.TypeShell, db.AgentRoleTool, call.ID, st.Labels, timeout)
+	n.Data, n.Env = tool.Run, env
 	_, _, err := tx.CreateTask(ctx, n)
 	return err
 }
@@ -241,6 +322,48 @@ func (s *Server) advanceAgent(ctx context.Context, runID uuid.UUID) {
 		}
 
 		switch run.Phase {
+		case db.AgentTools:
+			lists := make(map[string]*db.Task, len(tasks))
+			for _, t := range tasks {
+				if t.AgentRole == db.AgentRoleList {
+					lists[t.ToolCallID] = t
+				}
+			}
+			for _, m := range st.Agent.MCP {
+				t := lists[m.Name]
+				if t == nil { // recreate (idempotent)
+					created = true
+					return agentListTools(ctx, tx, wf, run, &st)
+				}
+				if t.Status == db.StatusFailed || t.Status == db.StatusCancelled {
+					return end("FAILED", "", fmt.Sprintf("the tools of the MCP server %q could not be listed: %s", m.Name, t.ErrorMessage))
+				}
+				if t.Status != db.StatusCompleted {
+					return nil // still asking
+				}
+			}
+			for i, m := range st.Agent.MCP {
+				var tools []workflow.MCPTool
+				if err := json.Unmarshal([]byte(lists[m.Name].Outputs["tools"]), &tools); err != nil {
+					return end("FAILED", "", fmt.Sprintf("the tools of the MCP server %q could not be read", m.Name))
+				}
+				nameMCPTools(&st, i, tools)
+			}
+			raw, err := json.Marshal(st)
+			if err != nil {
+				return err
+			}
+			if err := tx.SaveAgentSpec(ctx, run.ID, raw); err != nil {
+				return err
+			}
+			run.Phase = db.AgentThink
+			if err := save(); err != nil {
+				return err
+			}
+			log.Info("Agent found its MCP tools", "servers", len(st.Agent.MCP), "tools", len(st.MCPTools))
+			created = true
+			return s.agentModelCall(ctx, tx, wf, run, &st, msgs)
+
 		case db.AgentThink:
 			var call *db.Task
 			for _, t := range tasks {
@@ -407,10 +530,28 @@ func toolResult(st *agentState, call llm.ToolCall, t *db.Task) string {
 	}
 }
 
-func findTool(st *agentState, name string) *workflow.AgentTool {
+// agentTool is a tool the model may call: a command, or an MCP server's.
+type agentTool struct {
+	shell *workflow.AgentTool
+	mcp   *mcpTool
+}
+
+func (t *agentTool) description() string {
+	if t.mcp != nil {
+		return t.mcp.Description
+	}
+	return t.shell.Description
+}
+
+func findTool(st *agentState, name string) *agentTool {
 	for i := range st.Agent.Tools {
 		if st.Agent.Tools[i].Name == name {
-			return &st.Agent.Tools[i]
+			return &agentTool{shell: &st.Agent.Tools[i]}
+		}
+	}
+	for i := range st.MCPTools {
+		if st.MCPTools[i].As == name {
+			return &agentTool{mcp: &st.MCPTools[i]}
 		}
 	}
 	return nil

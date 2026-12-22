@@ -70,7 +70,7 @@ conductorctl workflow signal RUN payment-confirmed -data '{"ref": "pay_123"}'</c
 sequenceDiagram
     participant E as coordinator (agent state)
     participant M as model task (llm worker)
-    participant T as tool tasks (shell workers)
+    participant T as tool tasks (shell, mcp)
     E->>M: turn 1: conversation + tool definitions
     M-->>E: call facts(n=1), facts(n=2)
     E->>T: two tool tasks, in parallel
@@ -83,7 +83,8 @@ sequenceDiagram
       <figcaption>A crash costs at most the call in flight; finished calls are never repeated.</figcaption>
     </figure>
     <ul>
-      <li><strong>Tools are shell commands.</strong> The model's arguments arrive as <code>$ARG_&lt;NAME&gt;</code> and <code>$TOOL_ARGS</code>, never spliced into the command, so a model can't inject shell code.</li>
+      <li><strong>Tools can be shell commands.</strong> The model's arguments arrive as <code>$ARG_&lt;NAME&gt;</code> and <code>$TOOL_ARGS</code>, never spliced into the command, so a model can't inject shell code.</li>
+      <li><strong>Or they come from MCP servers.</strong> Give an agent a server under <code>mcp</code> and it can use that server's tools: GitHub, a database, a browser, or Conductor itself. Every call is a durable task like the others, and the server's token stays on the workers. See <a href="{{link:task-types#agent}}">agent</a>.</li>
       <li><strong>Limits:</strong> <code>max_turns</code> (default 10), <code>max_tool_calls</code> (50), <code>max_duration</code> (15m), a <code>budget</code>, and per-tool timeouts. Hitting one fails the step, and the run compensates.</li>
       <li><strong>Tested:</strong> the end-to-end suite kills a worker in the middle of an agent's tool call and checks that the agent finishes with each call run once, except the interrupted one.</li>
       <li>The dashboard shows an agent's whole conversation, each call, its task and its cost.</li>
@@ -130,5 +131,6 @@ sequenceDiagram
     <ul>
       <li>The assistant's own spend is recorded on explanations, but doesn't count against namespace budgets.</li>
       <li>Identical prompts are not cached; every call reaches the model.</li>
-      <li>Agents' tools are shell commands; there is no MCP client.</li>
+      <li>Agents use an MCP server's tools only: not its prompts or resources, and it can't ask them questions.</li>
+      <li>An MCP server that needs an interactive OAuth sign-in has to be given a token in a header.</li>
     </ul>

@@ -483,7 +483,7 @@ export function workflow([id]) {
           h("pre", {}, said(m).slice(0, 1500))))),
       table([
         { label: "Turn", num: true, cell: (c) => c.turn },
-        { label: "Call", cell: (c) => c.role === "llm" ? "model" : "tool " + (c.tool_call_id || "") },
+        { label: "Call", cell: (c) => c.role === "llm" ? "model" : c.role === "list" ? "tools of " + c.tool_call_id : "tool " + (c.tool_call_id || "") },
         { label: "Status", cell: (c) => statusEl(c.status) },
         { label: "Tries", num: true, cell: (c) => c.attempt },
         { label: "Task", cell: (c) => h("a", { class: "mono", href: "#/tasks/" + c.task_id }, shortID(c.task_id)) },

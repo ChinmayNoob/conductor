@@ -193,11 +193,17 @@ steps:
         - name: recent_errors
           description: Last errors from the checkout service
           run: tail -n 50 /var/log/checkout.log
+      mcp:
+        - name: github                             # its tools too, each call a durable task
+          url: https://api.githubcopilot.com/mcp/
+          headers: {Authorization: "Bearer $GITHUB_TOKEN"}   # filled in by the worker
+          tools: [list_commits, create_issue]
 ```
 
 - **`llm`** steps and tasks (`conductorctl task submit -prompt "..."`) return the answer as `text`, or the fields of a JSON schema as outputs. A provider's `Retry-After` delays the retry; permanent errors (bad key, unknown model) are not retried. Queues can cap `tokens_per_minute`; namespaces can cap tokens and dollars per day.
 - **`approval`** and **`signal`** steps wait for a person (`conductorctl approvals`, `workflow approve|reject`, or the dashboard) or an outside system (`workflow signal`), holding no worker.
-- **`agent`** steps run a model with tools in a loop. Every model call and tool call is its own task, so killing the worker mid-run resumes from the last finished call; only the call in flight runs again. Tool arguments arrive as `$ARG_<NAME>` and `$TOOL_ARGS`, never in the command line. Limits: turns, tool calls, duration, budget.
+- **`agent`** steps run a model with tools in a loop. Every model call and tool call is its own task, so killing the worker mid-run resumes from the last finished call; only the call in flight runs again. Tool arguments arrive as `$ARG_<NAME>` and `$TOOL_ARGS`, never in the command line. Tools can also come from MCP servers, by URL or as a command. Limits: turns, tool calls, duration, budget.
+- **`mcp`** steps call one tool of an MCP server, without a model.
 - **Costs** are counted in tokens always, and in dollars only for models you price in `CONDUCTOR_LLM_PRICES` (none are built in).
 
 **Operations assistant** (opt in per namespace: `conductorctl namespace set NAME -ai-assist`). Redacted failures go to the model, which adds a likely cause and a fix next to a rule-based class (transient, permanent, needs attention). It never changes retries and never saves anything on its own:

@@ -97,7 +97,7 @@ type Options struct {
 	// Kube enables Kubernetes tasks, if the worker runs in a cluster.
 	Kube *KubeOptions
 	// Types limits the task types the worker runs (shell, http, container,
-	// k8s, llm); empty means every type it can. A worker holding Kubernetes
+	// k8s, llm, mcp); empty means every type it can. A worker holding Kubernetes
 	// credentials should run only k8s tasks: shell tasks run as the
 	// worker's user and could read them.
 	Types []string
@@ -137,6 +137,9 @@ func NewServer(opts Options) *Server {
 	}
 	if runs("http") {
 		s.labels[LabelHTTP] = "true"
+	}
+	if runs("mcp") {
+		s.labels[LabelMCP] = "true"
 	}
 	if !runs("llm") {
 		s.llm = nil
@@ -318,6 +321,8 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 		res.output, res.outputs, err = s.kube.run(ctx, task.TaskId, task.Attempt, task.SpecJson, env, timeout, s.outputOf(task.TaskId))
 	case "llm":
 		res, err = s.runLLM(ctx, task.SpecJson, timeout)
+	case "mcp":
+		res, err = s.runMCP(ctx, task.TaskId, task.SpecJson, taskEnv(s.env, env), timeout)
 	default:
 		err = fmt.Errorf("unknown task type %q", task.Type)
 	}

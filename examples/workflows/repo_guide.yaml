@@ -1,0 +1,33 @@
+# An agent with the tools of a public MCP server: it reads up on a GitHub
+# repository and writes a short guide for new contributors.
+#
+#   conductorctl workflow apply -f examples/workflows/repo_guide.yaml
+#   conductorctl workflow start repo_guide -input '{"repo":"modelcontextprotocol/go-sdk"}' -wait
+#
+# Needs workers with a language model (OPENAI_API_KEY). DeepWiki needs no key;
+# for a server that does, add: headers: {Authorization: "Bearer $NAME"}, and
+# name the variable in the workers' CONDUCTOR_WORKER_PASS_ENV.
+name: repo_guide
+description: Writes a one-page guide to a public GitHub repository for new contributors.
+tool: true
+inputs:
+  repo: {required: true, description: "The repository, as owner/name"}
+budget: {max_tokens: 100000}
+steps:
+  - name: research
+    type: agent
+    timeout: 2m
+    agent:
+      system: You write for a developer who is new to a codebase. Be concrete and brief.
+      prompt: |
+        Write a one-page guide to ${{ inputs.repo }}: what it is for, how it is
+        laid out, and where to start reading.
+      max_turns: 8
+      mcp:
+        - name: wiki
+          url: https://mcp.deepwiki.com/mcp
+          tools: [read_wiki_structure, ask_question]
+  - name: publish
+    depends_on: [research]
+    run: printf '%s\n' "$GUIDE"
+    env: {GUIDE: "${{ steps.research.outputs.answer }}"}

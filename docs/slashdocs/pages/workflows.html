@@ -59,9 +59,9 @@ conductorctl workflow start order_pipeline -input '{"order_id": "A1"}' -wait</co
       <tbody>
         <tr><td><code>name</code></td><td>required</td><td>Unique in the workflow; same rules as the workflow name</td></tr>
         <tr><td><code>depends_on</code></td><td>none</td><td>Steps that must complete first. Steps with no dependencies start immediately; independent steps run in parallel</td></tr>
-        <tr><td><code>type</code></td><td><code>shell</code></td><td><code>shell</code>, <code>http</code>, <code>container</code>, <code>k8s</code>, <code>llm</code>, <code>approval</code>, <code>signal</code> or <code>agent</code></td></tr>
+        <tr><td><code>type</code></td><td><code>shell</code></td><td><code>shell</code>, <code>http</code>, <code>container</code>, <code>k8s</code>, <code>llm</code>, <code>mcp</code>, <code>approval</code>, <code>signal</code> or <code>agent</code></td></tr>
         <tr><td><code>run</code></td><td></td><td>The shell command (shell steps)</td></tr>
-        <tr><td><code>http</code>, <code>container</code>, <code>k8s</code>, <code>llm</code>, <code>approval</code>, <code>signal</code>, <code>agent</code></td><td></td><td>The settings of that type, and only of that type (see <a href="{{link:task-types}}">task types</a>)</td></tr>
+        <tr><td><code>http</code>, <code>container</code>, <code>k8s</code>, <code>llm</code>, <code>mcp</code>, <code>approval</code>, <code>signal</code>, <code>agent</code></td><td></td><td>The settings of that type, and only of that type (see <a href="{{link:task-types}}">task types</a>)</td></tr>
         <tr><td><code>env</code></td><td></td><td>Environment variables for the step; values may use expressions</td></tr>
         <tr><td><code>compensate</code></td><td>none</td><td>How to undo the step: a shell command string, or a full action</td></tr>
         <tr><td><code>retries</code></td><td>2</td><td>Retries after the first attempt</td></tr>
@@ -84,7 +84,7 @@ conductorctl workflow start order_pipeline -input '{"order_id": "A1"}' -wait</co
         <tr><td><code>${{ workflow.id }}</code></td><td>The run's ID</td></tr>
       </tbody>
     </table></div>
-    <p>Expressions are allowed in <code>env</code> values, <code>http.url</code>, <code>http.body</code> and headers, <code>container.command</code>, <code>k8s.command</code> and <code>k8s.args</code>, <code>llm.prompt</code> and <code>llm.system</code>, <code>approval.message</code>, and <code>agent.prompt</code> and <code>agent.system</code>.</p>
+    <p>Expressions are allowed in <code>env</code> values, <code>http.url</code>, <code>http.body</code> and headers, <code>container.command</code>, <code>k8s.command</code> and <code>k8s.args</code>, <code>llm.prompt</code> and <code>llm.system</code>, <code>mcp.arguments</code>, <code>approval.message</code>, and <code>agent.prompt</code> and <code>agent.system</code>.</p>
     <div class="callout warn">
       <strong class="label">Never in <code>run</code></strong>
       Expressions are rejected in shell commands (<code>run</code>) and in agent tool commands. Put the value in <code>env</code> and use <code>$VARIABLE</code> in the command instead. Values then reach the shell only as data, so an input like <code>1; rm -rf /</code> can never be interpreted as code. This is the design, not a limitation: there is no injection to defend against.
@@ -101,7 +101,7 @@ conductorctl workflow start order_pipeline -input '{"order_id": "A1"}' -wait</co
 <pre><code>run: |
   id=$(./create_reservation.sh)
   echo "reservation=$id" &gt;&gt; "$CONDUCTOR_OUTPUT"</code></pre>
-    <p>Other types produce outputs too: an <code>http</code> step returns <code>status</code> and <code>body</code>, an <code>llm</code> step <code>text</code> or its schema's fields, an approval <code>comment</code> and <code>decided_by</code>, a signal its payload's fields, an agent <code>answer</code>. Outputs are limited to 64 KB per step (4 KB for <code>k8s</code> steps).</p>
+    <p>Other types produce outputs too: an <code>http</code> step returns <code>status</code> and <code>body</code>, an <code>llm</code> step <code>text</code> or its schema's fields, an <code>mcp</code> step <code>text</code> and its structured result's fields, an approval <code>comment</code> and <code>decided_by</code>, a signal its payload's fields, an agent <code>answer</code>. Outputs are limited to 64 KB per step (4 KB for <code>k8s</code> steps).</p>
 
     <h2 id="compensation">Compensation</h2>
     <p>When a step fails for good, or the run is cancelled, Conductor cancels the steps still running, skips the ones not yet started, and runs the compensation of every completed step, in <strong>reverse dependency order</strong>: a step is undone only after everything that depended on it has been undone.</p>

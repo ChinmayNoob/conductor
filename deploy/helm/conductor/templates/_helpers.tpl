@@ -275,7 +275,7 @@ true
 {{- $ := index . 0 }}{{ $name := index . 1 }}{{ $pool := index . 2 }}
 {{- $labels := dict "pool" $name }}
 {{- range $k, $v := $pool.labels }}{{ if not (hasKey $labels $k) }}{{ $_ := set $labels $k (toString $v) }}{{ end }}{{ end }}
-{{- $types := $pool.taskTypes | default (list "shell" "http" "llm") }}
+{{- $types := $pool.taskTypes | default (list "shell" "http" "llm" "mcp") }}
 {{- range $types }}
 {{- if and (eq . "llm") (not (include "conductor.llmEnabled" $)) }}
 {{- else if ne . "container" }}{{ $_ := set $labels (printf "type.%s" .) "true" }}{{ end }}

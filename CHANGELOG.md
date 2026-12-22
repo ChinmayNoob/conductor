@@ -8,9 +8,9 @@ The first release will be 0.1.0.
 
 ### What it does
 
-- **Tasks:** shell, HTTP, container, Kubernetes pod and language model tasks, with retries, back-off, timeouts, priorities, labels, delays, idempotency keys and a dead-letter queue.
+- **Tasks:** shell, HTTP, container, Kubernetes pod, language model and MCP tool tasks, with retries, back-off, timeouts, priorities, labels, delays, idempotency keys and a dead-letter queue.
 - **Workflows:** versioned YAML DAGs whose completed steps are undone when a later one fails, with approvals, signals and data passed between steps.
-- **Agents:** a model calling tools in a loop, every call its own durable task, so a crash repeats no finished call. Token and cost budgets.
+- **Agents:** a model calling tools in a loop, every call its own durable task, so a crash repeats no finished call. Their tools are commands or come from MCP servers. Token and cost budgets.
 - **AI tools:** an MCP server at `/mcp`: Claude, Cursor and others start and follow workflows, and people approve from there.
 - **Scheduling:** cron schedules with time zones and misfire policies; queues with concurrency, rate and token limits.
 - **High availability:** standby coordinators take over within seconds; an old leader's late writes are fenced off.

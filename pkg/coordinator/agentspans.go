@@ -86,8 +86,8 @@ func toolSpans(wf *db.Workflow, run *db.AgentRun, st *agentState, calls []llm.To
 				attribute.String("gen_ai.tool.name", name), attribute.String("gen_ai.tool.type", "function"),
 				attribute.String("gen_ai.tool.call.id", t.ToolCallID), attribute.String("conductor.task_id", t.ID.String())),
 		}
-		if tool := findTool(st, name); tool != nil && tool.Description != "" {
-			f.Attributes = append(f.Attributes, attribute.String("gen_ai.tool.description", tool.Description))
+		if tool := findTool(st, name); tool != nil && tool.description() != "" {
+			f.Attributes = append(f.Attributes, attribute.String("gen_ai.tool.description", tool.description()))
 		}
 		for _, at := range []*time.Time{t.CompletedAt, t.FailedAt, t.CancelledAt} {
 			if at != nil {

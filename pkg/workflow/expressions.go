@@ -155,6 +155,7 @@ type TaskSpec struct {
 	Container  *ContainerSpec
 	K8s        *K8sSpec
 	LLM        *LLMSpec
+	MCP        *MCPSpec
 	Wait       *WaitSpec  // approval and signal steps: no task
 	Agent      *AgentSpec // agent steps: a run of model and tool tasks
 	Env        map[string]string
@@ -306,6 +307,17 @@ func (d *Definition) resolve(s *Step, a Action, ownOutputs map[string]string, c 
 		}
 		spec.LLM = &l
 		spec.Command = LLMSummary(&l)
+	case TypeMCP:
+		m := *a.MCP
+		args, found, err := c.resolveValue("mcp.arguments", m.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		m.Arguments, _ = args.(map[string]any)
+		m.Coerce = found
+		spec.MCP = &m
+		spec.Command = MCPSummary(&m)
+		spec.Labels = MCPLabels(&m.MCPServer, spec.Labels)
 	case TypeApproval:
 		w := &WaitSpec{Kind: TypeApproval, OnTimeout: "reject", Message: "Approve step " + s.Name + "?"}
 		if a.Approval != nil {

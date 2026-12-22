@@ -150,6 +150,8 @@ func stepType(def *workflow.Definition, name string) string {
 				return workflow.TypeK8s
 			case s.LLM != nil:
 				return workflow.TypeLLM
+			case s.MCP != nil:
+				return workflow.TypeMCP
 			case s.Approval != nil:
 				return workflow.TypeApproval
 			case s.Signal != nil:
@@ -194,6 +196,12 @@ func warnings(def *workflow.Definition) []string {
 			for _, t := range s.Agent.Tools {
 				check("agent tool "+t.Name, t.Run)
 			}
+			for _, m := range s.Agent.MCP {
+				check("agent MCP server "+m.Name, m.Command)
+			}
+		}
+		if s.MCP != nil {
+			check("step "+s.Name, s.MCP.Command)
 		}
 		if s.HTTP != nil && strings.HasPrefix(strings.ToLower(s.HTTP.URL), "http://") {
 			out = append(out, fmt.Sprintf("step %s: calls a URL without TLS", s.Name))

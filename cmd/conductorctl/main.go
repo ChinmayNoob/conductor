@@ -270,14 +270,14 @@ func (m kv) Set(s string) error {
 func taskFlags(fs *flag.FlagSet) func() (client.TaskRequest, error) {
 	var req client.TaskRequest
 	env, labels, headers := kv{}, kv{}, kv{}
-	var url, method, body, image, cpu, memory, account, prompt, model, system, schema string
+	var url, method, body, image, cpu, memory, account, prompt, model, system, schema, server, tool, arguments string
 	retries := -1
-	fs.StringVar(&req.Type, "type", "", "shell (default), http, container, k8s or llm")
+	fs.StringVar(&req.Type, "type", "", "shell (default), http, container, k8s, llm or mcp")
 	fs.StringVar(&req.Command, "cmd", "", "shell command")
 	fs.StringVar(&url, "url", "", "http: URL")
 	fs.StringVar(&method, "method", "", "http: method (default GET)")
 	fs.StringVar(&body, "body", "", "http: request body")
-	fs.Var(headers, "header", "http: header K=V (repeatable)")
+	fs.Var(headers, "header", "http, mcp: header K=V (repeatable)")
 	fs.StringVar(&image, "image", "", "container, k8s: image")
 	fs.StringVar(&cpu, "cpu", "", "k8s: CPU request and limit, e.g. 500m")
 	fs.StringVar(&memory, "memory", "", "k8s: memory request and limit, e.g. 256Mi")
@@ -286,6 +286,9 @@ func taskFlags(fs *flag.FlagSet) func() (client.TaskRequest, error) {
 	fs.StringVar(&model, "model", "", "llm: model (default: the workers' CONDUCTOR_LLM_MODEL)")
 	fs.StringVar(&system, "system", "", "llm: system message")
 	fs.StringVar(&schema, "schema", "", "llm: JSON Schema (an object) the answer must match; its fields become outputs")
+	fs.StringVar(&server, "mcp", "", "mcp: the server's URL, or a command to run")
+	fs.StringVar(&tool, "tool", "", "mcp: the tool to call")
+	fs.StringVar(&arguments, "arguments", "", "mcp: the tool's arguments, a JSON object")
 	fs.Var(env, "env", "environment variable K=V (repeatable)")
 	fs.Var(labels, "label", "required worker label K=V (repeatable)")
 	fs.StringVar(&req.Queue, "queue", "", "queue name")
@@ -330,8 +333,21 @@ func taskFlags(fs *flag.FlagSet) func() (client.TaskRequest, error) {
 					return req, fmt.Errorf("-schema is not a JSON object: %w", err)
 				}
 			}
+		case server != "":
+			req.Type = "mcp"
+			req.MCP = &client.MCPSpec{Tool: tool}
+			if strings.HasPrefix(server, "http://") || strings.HasPrefix(server, "https://") {
+				req.MCP.URL, req.MCP.Headers = server, headers
+			} else {
+				req.MCP.Command = server
+			}
+			if arguments != "" {
+				if err := json.Unmarshal([]byte(arguments), &req.MCP.Arguments); err != nil {
+					return req, fmt.Errorf("-arguments is not a JSON object: %w", err)
+				}
+			}
 		case req.Command == "":
-			return req, errors.New("one of -cmd, -url, -image or -prompt is required")
+			return req, errors.New("one of -cmd, -url, -image, -prompt or -mcp is required")
 		}
 		return req, nil
 	}

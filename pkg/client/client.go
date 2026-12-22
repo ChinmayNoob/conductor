@@ -175,6 +175,16 @@ type LLMSpec struct {
 	Temperature *float64       `json:"temperature,omitempty"`
 }
 
+// MCPSpec calls one tool of an MCP server (type mcp). Header values may name
+// environment variables the workers pass to tasks: "Bearer $GITHUB_TOKEN".
+type MCPSpec struct {
+	URL       string            `json:"url,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Command   string            `json:"command,omitempty"` // instead of a URL: a server speaking over stdin and stdout
+	Tool      string            `json:"tool"`
+	Arguments map[string]any    `json:"arguments,omitempty"`
+}
+
 // LLMUsage is what an llm task spent, over all its attempts.
 type LLMUsage struct {
 	Model        string  `json:"model,omitempty"`
@@ -184,12 +194,13 @@ type LLMUsage struct {
 }
 
 type TaskRequest struct {
-	Type              string            `json:"type,omitempty"` // shell (default), http, container, k8s, llm
+	Type              string            `json:"type,omitempty"` // shell (default), http, container, k8s, llm, mcp
 	Command           string            `json:"command,omitempty"`
 	HTTP              *HTTPSpec         `json:"http,omitempty"`
 	Container         *ContainerSpec    `json:"container,omitempty"`
 	K8s               *K8sSpec          `json:"k8s,omitempty"`
 	LLM               *LLMSpec          `json:"llm,omitempty"`
+	MCP               *MCPSpec          `json:"mcp,omitempty"`
 	Env               map[string]string `json:"env,omitempty"`
 	Labels            map[string]string `json:"labels,omitempty"`
 	Queue             string            `json:"queue,omitempty"`
@@ -886,7 +897,8 @@ type AgentRun struct {
 	LLMSpend   LLMSpend        `json:"llm_spend"`
 }
 
-// AgentCall is one model call (role llm) or tool call (role tool).
+// AgentCall is one model call (role llm), tool call (role tool) or listing of
+// an MCP server's tools (role list, with the server as ToolCallID).
 type AgentCall struct {
 	TaskID     string `json:"task_id"`
 	Turn       int    `json:"turn"`

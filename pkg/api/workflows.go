@@ -421,7 +421,7 @@ type agentRunJSON struct {
 type agentCallJSON struct {
 	TaskID     uuid.UUID     `json:"task_id"`
 	Turn       int           `json:"turn"`
-	Role       string        `json:"role" doc:"llm or tool."`
+	Role       string        `json:"role" doc:"llm, tool, or list for an MCP server's tools."`
 	ToolCallID string        `json:"tool_call_id,omitempty"`
 	Command    string        `json:"command"`
 	Status     db.TaskStatus `json:"status"`

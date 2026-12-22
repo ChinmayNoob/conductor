@@ -58,6 +58,9 @@ func newLeader(t testing.TB) *Server {
 	for _, w := range s.workers {
 		w.Slots, w.LastSeen, w.client = 5, time.Now(), unreachableWorker{}
 	}
+	if _, ok := t.(*testing.T); ok {
+		t.Cleanup(func() { checkHistories(t, s) })
+	}
 	return s
 }
 

@@ -89,6 +89,9 @@ func benchDrain(b *testing.B, submit func(*Server)) {
 	_, err = conn.Exec(`ANALYZE`)
 	check(b, err)
 
+	var before, wal float64
+	const written = `SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')`
+	check(b, conn.QueryRow(written).Scan(&before))
 	b.ResetTimer()
 	done := make(chan struct{})
 	go func() { defer close(done); s.dispatchLoop(ctx) }()
@@ -100,5 +103,7 @@ func benchDrain(b *testing.B, submit func(*Server)) {
 	stop()
 	<-done
 	s.sends.Wait()
+	check(b, conn.QueryRow(written).Scan(&wal))
 	b.ReportMetric(float64(4*b.N)/b.Elapsed().Seconds(), "tasks/s")
+	b.ReportMetric((wal-before)/float64(4*b.N), "walB/task")
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"math"
 	"slices"
 	"time"
@@ -228,9 +227,13 @@ func (s *Server) reconcileNow(ctx context.Context, wfID uuid.UUID) {
 				return tx.TouchWorkflow(ctx, wf.ID)
 			}
 
-			for _, name := range slices.Sorted(maps.Keys(plan.SetStep)) {
-				st := plan.SetStep[name]
-				if err := tx.UpdateStepStatus(ctx, byName[name].ID, db.StepStatus(st)); err != nil {
+			// In the steps' order: the history shows them one after the other.
+			for _, st := range states {
+				next, ok := plan.SetStep[st.Name]
+				if !ok {
+					continue
+				}
+				if err := tx.UpdateStepStatus(ctx, st.ID, db.StepStatus(next)); err != nil {
 					return err
 				}
 			}

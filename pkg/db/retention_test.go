@@ -179,6 +179,16 @@ func TestDeleteOldWorkflows(t *testing.T) {
 			t.Fatal("deleted a run that hasn't finished")
 		}
 	}
+	// The history goes too. Runs differ in how much they have.
+	for _, id := range []uuid.UUID{unfinished, busy} {
+		if must[HistoryExtent](t)(db.GetHistoryExtent(ctx, id)).Entries == 0 {
+			t.Error("a run that is still there lost its history")
+		}
+		exec(t, db, `DELETE FROM workflow_history WHERE workflow_id = $1`, id)
+	}
+	if n := count(t, db, "workflow_history"); n != 0 {
+		t.Errorf("%d history entries of deleted runs are left", n)
+	}
 	got := counts()
 	for _, table := range tables {
 		want := 2 * one[table]

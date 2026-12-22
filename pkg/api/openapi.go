@@ -12,6 +12,7 @@ import (
 
 	"github.com/ChinmayNoob/conductor/pkg/ai"
 	"github.com/ChinmayNoob/conductor/pkg/db"
+	"github.com/ChinmayNoob/conductor/pkg/history"
 	"github.com/ChinmayNoob/conductor/pkg/llm"
 	"github.com/ChinmayNoob/conductor/pkg/schedule"
 	"github.com/ChinmayNoob/conductor/pkg/task"
@@ -139,6 +140,21 @@ var operations = map[string]operation{
 		description: "Server-sent events, until the run ends. `run` carries the run as `GET /v1/workflows/{id}` returns it, at the start and after every change. `output` carries what one of its tasks wrote since the last one: a command's output, or a language model's answer word by word. The stream may close earlier; connect again to go on. It then starts with what running tasks have written so far, and what ended in the last seconds: `offset`, in bytes, tells what is a repetition.",
 		query:       []parameter{{"output", "Whether to send `output` events.", object{"type": "boolean", "default": true}}},
 		text:        "text/event-stream", responses: map[int]any{200: ""}, errors: []int{404}},
+	"GET /v1/workflows/{id}/history": {id: "listWorkflowHistory", tag: "Workflow runs", summary: "What happened to a run, oldest first",
+		description: "Every change of the run, its steps, their items and its tasks, attempt by attempt. For the next page, pass the last entry's `seq` as `after`.",
+		query: []parameter{
+			{"after", "Only entries after the one with this seq.", object{"type": "integer", "format": "int64", "minimum": 0}},
+			{"limit", "At most this many, oldest first.", object{"type": "integer", "minimum": 1, "maximum": 1000, "default": 100}},
+		},
+		responses: map[int]any{200: historyJSON{}}, errors: []int{404}},
+	"GET /v1/workflows/{id}/history/{seq}": {id: "getWorkflowAt", tag: "Workflow runs", summary: "A run as it was right after an entry of its history",
+		description: "The same as `GET /v1/workflows/{id}`, with `as_of`, and with every step's attempts and times. Without the model spend.",
+		responses:   map[int]any{200: workflowJSON{}}, errors: []int{404}},
+	"POST /v1/workflows/{id}/fork": {id: "forkWorkflow", tag: "Workflow runs", summary: "Start a new run from a finished one, at a step",
+		description: "The step and everything after it run anew; what else had completed, and was not undone, keeps its result. A fork never undoes work it took over. " +
+			"400 if a step whose result it would keep is defined differently in the chosen version, or used an input that changes; 409 while the original is still going. " +
+			"Answers 200 instead of 201 when the idempotency key was used before.",
+		body: forkRequest{}, responses: map[int]any{201: workflowJSON{}, 200: workflowJSON{}}, errors: []int{404, 409, 503}},
 	"GET /v1/workflows/{id}/steps/{step}/items": {id: "listStepItems", tag: "Workflow runs", summary: "The items of a step with for_each, in order",
 		description: "Empty until the step starts, and for other steps.",
 		responses:   map[int]any{200: []itemJSON{}}, errors: []int{404}},
@@ -246,6 +262,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeFor[llm.Message]():             "ModelMessage",
 	reflect.TypeFor[llm.Tool]():                "ModelTool",
 	reflect.TypeFor[llm.ToolCall]():            "ModelToolCall",
+	reflect.TypeFor[historyJSON]():             "WorkflowHistory",
+	reflect.TypeFor[historyEntryJSON]():        "HistoryEntry",
+	reflect.TypeFor[forkOriginJSON]():          "ForkOrigin",
 	reflect.TypeFor[errorResponse]():           "Error",
 }
 
@@ -254,6 +273,7 @@ var schemaEnums = map[reflect.Type][]string{
 	reflect.TypeFor[db.WorkflowStatus](): {"RUNNING", "COMPENSATING", "COMPLETED", "FAILED", "CANCELLED"},
 	reflect.TypeFor[db.StepStatus](): {"PENDING", "RUNNING", "COMPLETED", "FAILED", "COMPENSATING", "COMPENSATED",
 		"CANCELLED", "SKIPPED", "COMPENSATION_FAILED"},
+	reflect.TypeFor[history.Recording](): {"full", "partial", "none"},
 }
 
 // schemaBuilder collects the schemas of the types it is asked about.
@@ -383,8 +403,11 @@ func openAPIDocument(routes []route) object {
 		params := []object{}
 		for _, m := range pathParamRe.FindAllStringSubmatch(path, -1) {
 			s := object{"type": "string"}
-			if m[1] == "id" {
+			switch m[1] {
+			case "id":
 				s["format"] = "uuid"
+			case "seq":
+				s = object{"type": "integer", "format": "int64"}
 			}
 			params = append(params, object{"name": m[1], "in": "path", "required": true, "schema": s})
 		}

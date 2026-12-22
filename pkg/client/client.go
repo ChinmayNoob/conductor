@@ -485,8 +485,12 @@ type Workflow struct {
 	CreatedAt       time.Time       `json:"created_at"`
 	UpdatedAt       time.Time       `json:"updated_at"`
 	Steps           []WorkflowStep  `json:"steps,omitempty"`
+	ForkedFrom      *ForkOrigin     `json:"forked_from,omitempty"`
+	Forks           []Fork          `json:"forks,omitempty"` // detail view only
+	AsOf            *Moment         `json:"as_of,omitempty"` // set by GetWorkflowAt
 
-	// Created is false when StartWorkflow matched an existing idempotency key.
+	// Created is false when StartWorkflow or ForkWorkflow matched an existing
+	// idempotency key.
 	Created bool `json:"-"`
 }
 
@@ -505,6 +509,14 @@ type WorkflowStep struct {
 	Agent                  *AgentState       `json:"agent,omitempty"` // agent steps
 	// Items counts a for_each step's items by status.
 	Items map[string]int `json:"items,omitempty"`
+	// InheritedFrom is the run that did this step, if a fork took over its
+	// result.
+	InheritedFrom string `json:"inherited_from,omitempty"`
+
+	// GetWorkflowAt also tells how the step went until then.
+	StartedAt *time.Time    `json:"started_at,omitempty"`
+	EndedAt   *time.Time    `json:"ended_at,omitempty"`
+	Attempts  []StepAttempt `json:"attempts,omitempty"`
 }
 
 // AgentState is how far an agent step's agent is.

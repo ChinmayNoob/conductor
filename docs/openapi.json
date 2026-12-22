@@ -362,6 +362,23 @@
         },
         "type": "object"
       },
+      "AsOf": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "at"
+        ],
+        "type": "object"
+      },
       "AskRequest": {
         "properties": {
           "question": {
@@ -786,6 +803,75 @@
         ],
         "type": "object"
       },
+      "Fork": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WorkflowStatus"
+          },
+          "step": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "step",
+          "status",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ForkOrigin": {
+        "properties": {
+          "deleted": {
+            "description": "Whether the original run is gone. Only told when getting one run.",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "step": {
+            "description": "The step from which on everything ran anew.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "step"
+        ],
+        "type": "object"
+      },
+      "ForkRequest": {
+        "properties": {
+          "from_step": {
+            "description": "This step and everything after it run anew. What else had completed, and was not undone, keeps its result.",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "description": "Forking again with the same key returns the first fork instead of starting another.",
+            "type": "string"
+          },
+          "input": {
+            "description": "An object with the inputs to change. The others stay as they were."
+          },
+          "version": {
+            "description": "The definition's version; the original run's if omitted.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_step"
+        ],
+        "type": "object"
+      },
       "HTTPSpec": {
         "properties": {
           "body": {
@@ -812,6 +898,67 @@
         },
         "required": [
           "url"
+        ],
+        "type": "object"
+      },
+      "HistoryEntry": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "decided_by": {
+            "type": "string"
+          },
+          "error": {
+            "description": "Cut off after 500 characters; the task has it all.",
+            "type": "string"
+          },
+          "event": {
+            "description": "What happened to what, such as run.started, step.completed, item.failed, task.retrying, agent.turn or signal.received.",
+            "type": "string"
+          },
+          "item": {
+            "description": "The index of the item, in a step with for_each.",
+            "type": "integer"
+          },
+          "seq": {
+            "description": "Orders the entries, and names this moment in GET /v1/workflows/{id}/history/{seq}. The numbers of one run have gaps.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "description": "What the run, step, item, task or agent is from then on.",
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          },
+          "task_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "text": {
+            "description": "The same in words.",
+            "type": "string"
+          },
+          "undo": {
+            "description": "Whether the task compensates the step.",
+            "type": "boolean"
+          },
+          "worker_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "at",
+          "event",
+          "text"
         ],
         "type": "object"
       },
@@ -1258,6 +1405,14 @@
         },
         "type": "object"
       },
+      "Recording": {
+        "enum": [
+          "full",
+          "partial",
+          "none"
+        ],
+        "type": "string"
+      },
       "Schedule": {
         "properties": {
           "created_at": {
@@ -1379,6 +1534,46 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "StepAttempt": {
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "picked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              }
+            ],
+            "description": "QUEUED while it is on its way to a worker."
+          },
+          "worker_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attempt",
+          "status",
+          "picked_at"
         ],
         "type": "object"
       },
@@ -1514,6 +1709,13 @@
             "format": "uuid",
             "type": "string"
           },
+          "attempts": {
+            "description": "Only of a run as it was at a point of its history.",
+            "items": {
+              "$ref": "#/components/schemas/StepAttempt"
+            },
+            "type": "array"
+          },
           "compensation_task_id": {
             "format": "uuid",
             "type": "string"
@@ -1527,7 +1729,17 @@
             },
             "type": "array"
           },
+          "ended_at": {
+            "description": "Only of a run as it was at a point of its history.",
+            "format": "date-time",
+            "type": "string"
+          },
           "error": {
+            "type": "string"
+          },
+          "inherited_from": {
+            "description": "The run that did the step's work, if a fork took over its result.",
+            "format": "uuid",
             "type": "string"
           },
           "items": {
@@ -1545,6 +1757,11 @@
               "type": "string"
             },
             "type": "object"
+          },
+          "started_at": {
+            "description": "Only of a run as it was at a point of its history.",
+            "format": "date-time",
+            "type": "string"
           },
           "status": {
             "$ref": "#/components/schemas/StepStatus"
@@ -2065,6 +2282,14 @@
       },
       "Workflow": {
         "properties": {
+          "as_of": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AsOf"
+              }
+            ],
+            "description": "Set when this is not the run as it is, but as it was."
+          },
           "cancel_requested": {
             "type": "boolean"
           },
@@ -2074,6 +2299,21 @@
           },
           "error_message": {
             "type": "string"
+          },
+          "forked_from": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ForkOrigin"
+              }
+            ],
+            "description": "For a run that branched off from another."
+          },
+          "forks": {
+            "description": "The latest runs that branched off from this one. Only told when getting one run.",
+            "items": {
+              "$ref": "#/components/schemas/Fork"
+            },
+            "type": "array"
           },
           "id": {
             "format": "uuid",
@@ -2197,6 +2437,34 @@
           "yaml",
           "valid",
           "usage"
+        ],
+        "type": "object"
+      },
+      "WorkflowHistory": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryEntry"
+            },
+            "type": "array"
+          },
+          "recording": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Recording"
+              }
+            ],
+            "description": "full; partial if the run was already going when Conductor began to record history, with the state it was in then as a start; or none if it had finished by then."
+          },
+          "total": {
+            "description": "The entries of the whole history so far. A client that follows a run and has fewer after the last page missed one that was committed late, and should read again from the start.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "recording",
+          "total",
+          "entries"
         ],
         "type": "object"
       },
@@ -7365,6 +7633,334 @@
           }
         },
         "summary": "Follow a run live",
+        "tags": [
+          "Workflow runs"
+        ]
+      }
+    },
+    "/v1/workflows/{id}/fork": {
+      "post": {
+        "description": "The step and everything after it run anew; what else had completed, and was not undone, keeps its result. A fork never undoes work it took over. 400 if a step whose result it would keep is defined differently in the chosen version, or used an input that changes; 409 while the original is still going. Answers 200 instead of 201 when the idempotency key was used before.",
+        "operationId": "forkWorkflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ActInNamespace"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workflow"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workflow"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Start a new run from a finished one, at a step",
+        "tags": [
+          "Workflow runs"
+        ]
+      }
+    },
+    "/v1/workflows/{id}/history": {
+      "get": {
+        "description": "Every change of the run, its steps, their items and its tasks, attempt by attempt. For the next page, pass the last entry's `seq` as `after`.",
+        "operationId": "listWorkflowHistory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only entries after the one with this seq.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "At most this many, oldest first.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ActInNamespace"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowHistory"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "What happened to a run, oldest first",
+        "tags": [
+          "Workflow runs"
+        ]
+      }
+    },
+    "/v1/workflows/{id}/history/{seq}": {
+      "get": {
+        "description": "The same as `GET /v1/workflows/{id}`, with `as_of`, and with every step's attempts and times. Without the model spend.",
+        "operationId": "getWorkflowAt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "seq",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ActInNamespace"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workflow"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "A run as it was right after an entry of its history",
         "tags": [
           "Workflow runs"
         ]

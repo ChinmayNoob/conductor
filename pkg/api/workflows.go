@@ -147,6 +147,9 @@ type workflowJSON struct {
 	Spend           *spendJSON        `json:"llm_spend,omitempty"`
 	CreatedAt       time.Time         `json:"created_at"`
 	UpdatedAt       time.Time         `json:"updated_at"`
+	ForkedFrom      *forkOriginJSON   `json:"forked_from,omitempty" doc:"For a run that branched off from another."`
+	Forks           []forkJSON        `json:"forks,omitempty" doc:"The latest runs that branched off from this one. Only told when getting one run."`
+	AsOf            *asOfJSON         `json:"as_of,omitempty" doc:"Set when this is not the run as it is, but as it was."`
 	Steps           []stepJSON        `json:"steps,omitempty"`
 }
 
@@ -164,6 +167,11 @@ type stepJSON struct {
 	AgentRunID             *uuid.UUID        `json:"agent_run_id,omitempty"`
 	Agent                  *agentStateJSON   `json:"agent,omitempty" doc:"For an agent step: how far its agent is."`
 	Items                  map[string]int    `json:"items,omitempty" doc:"For a step with for_each: how many of its items have each status."`
+	InheritedFrom          *uuid.UUID        `json:"inherited_from,omitempty" doc:"The run that did the step's work, if a fork took over its result."`
+	// Only of a run as it was: the present has the task for these.
+	StartedAt *time.Time        `json:"started_at,omitempty" doc:"Only of a run as it was at a point of its history."`
+	EndedAt   *time.Time        `json:"ended_at,omitempty" doc:"Only of a run as it was at a point of its history."`
+	Attempts  []stepAttemptJSON `json:"attempts,omitempty" doc:"Only of a run as it was at a point of its history."`
 }
 
 // waitJSON is what a waiting step waits for, and how it was decided.
@@ -197,6 +205,9 @@ func toWorkflowJSON(wf *db.Workflow, steps []*db.StepState, items map[uuid.UUID]
 		IdempotencyKey: userKey(wf.IdempotencyKey), TraceID: tracing.TraceID(wf.TraceParent),
 		CreatedAt: wf.CreatedAt, UpdatedAt: wf.UpdatedAt,
 	}
+	if wf.ForkedFrom != nil {
+		out.ForkedFrom = &forkOriginJSON{ID: *wf.ForkedFrom, Step: wf.ForkedAt}
+	}
 	deps := map[string][]string{}
 	if def, err := workflow.FromJSON(wf.Definition); err == nil && wf.Definition != nil {
 		for _, st := range def.Steps {
@@ -208,7 +219,7 @@ func toWorkflowJSON(wf *db.Workflow, steps []*db.StepState, items map[uuid.UUID]
 			Name: st.Name, Status: st.Status, DependsOn: deps[st.Name], TaskID: st.TaskID,
 			TaskStatus: st.TaskStatus, Error: st.TaskError, Outputs: st.Outputs,
 			CompensationTaskID: st.CompensationTaskID, CompensationTaskStatus: st.CompensationStatus,
-			Wait: waitOf(st), AgentRunID: st.AgentRunID, Agent: agentOf(st), Items: items[st.ID],
+			Wait: waitOf(st), AgentRunID: st.AgentRunID, Agent: agentOf(st), Items: items[st.ID], InheritedFrom: st.InheritedFrom,
 		})
 	}
 	return out
@@ -285,7 +296,7 @@ func (s *Server) loadWorkflow(ctx context.Context, ns string, id uuid.UUID) (*wo
 	if spend.Tokens > 0 {
 		out.Spend = &spendJSON{Tokens: spend.Tokens, CostUSD: spend.CostUSD}
 	}
-	return &out, nil
+	return &out, s.addLineage(ctx, &out)
 }
 
 func (s *Server) handleGetWorkflow(w http.ResponseWriter, r *http.Request) {

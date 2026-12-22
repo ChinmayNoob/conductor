@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,8 +20,14 @@ const (
 	// How often a watched run is checked for changes, and how often once
 	// nothing has happened for a while, e.g. while it waits for approval.
 	watchPoll     = 300 * time.Millisecond
+	watchPollText = 120 * time.Millisecond // while something is being written
 	watchPollIdle = time.Second
 	watchIdle     = 10 * time.Second
+
+	// What ended this long before is told as well, so that a reader who had to
+	// connect again misses nothing. It may hear some of it twice, and can tell
+	// by the offset.
+	watchPast = 10 * time.Second
 
 	watchPing = 15 * time.Second // so proxies don't take a quiet stream for dead
 	// A stream is closed after this long: its reader connects again, and so
@@ -76,11 +83,18 @@ func (s *Server) handleWorkflowEvents(w http.ResponseWriter, r *http.Request) {
 	ctx, cancelMax := context.WithTimeout(ctx, watchMax)
 	defer cancelMax()
 	flush := http.NewResponseController(w).Flush
+	var shown []byte // the state last sent
 	send := func(event string, v any) {
 		b, err := json.Marshal(v)
 		if err != nil {
 			s.log.Error("Failed to encode an event", "error", err)
 			return
+		}
+		if event == "run" {
+			if bytes.Equal(b, shown) {
+				return
+			}
+			shown = b
 		}
 		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
 	}
@@ -89,17 +103,21 @@ func (s *Server) handleWorkflowEvents(w http.ResponseWriter, r *http.Request) {
 	if q := r.URL.Query().Get("output"); q != "false" && q != "0" {
 		tail = &tailer{s: s, run: id, reading: map[uuid.UUID]*reading{}, seen: map[uuid.UUID]int{}}
 	}
-	// The state just read is sent as it is; the first token is from after
-	// it, so the first check may send it once more, and misses nothing.
+	// The first token is from after this state was read, so the first check,
+	// which comes at once, misses nothing.
 	send("run", run)
-	last, lastSent, lastChange := "", time.Now(), time.Now()
+	last, lastSent, lastChange, wrote := "", time.Now(), time.Now(), 0
 	for {
 		_ = flush()
-		if run.Status == db.WorkflowCompleted || run.Status == db.WorkflowFailed || run.Status == db.WorkflowCancelled {
+		if last == "" {
+			// Also a finished run gets a first look: its end may be news.
+		} else if run.Status == db.WorkflowCompleted || run.Status == db.WorkflowFailed || run.Status == db.WorkflowCancelled {
 			return
 		}
 		wait := watchPoll
-		if time.Since(lastChange) > watchIdle {
+		if wrote > 0 {
+			wait = watchPollText
+		} else if time.Since(lastChange) > watchIdle {
 			wait = watchPollIdle
 		}
 		if last != "" && !sleepCtx(ctx, wait) {
@@ -112,7 +130,7 @@ func (s *Server) handleWorkflowEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		changed := token != last
 		// Output goes first: a step's last words, then its end.
-		wrote := 0
+		wrote = 0
 		if tail != nil {
 			wrote = tail.read(ctx, now, changed, func(o outputJSON) { send("output", o) })
 		}
@@ -137,7 +155,7 @@ func (s *Server) handleWorkflowEvents(w http.ResponseWriter, r *http.Request) {
 type tailer struct {
 	s       *Server
 	run     uuid.UUID
-	since   time.Time              // tasks that ended before are old news
+	since   time.Time              // what ended before is old news
 	reading map[uuid.UUID]*reading // on a worker, or were at the last look
 	seen    map[uuid.UUID]int      // the last attempt whose output was sent to its end
 }
@@ -150,9 +168,8 @@ type reading struct {
 // read sends what the tasks wrote since the last time, and returns to how
 // many it applied. changed is whether the run's state did.
 func (t *tailer) read(ctx context.Context, now time.Time, changed bool, send func(outputJSON)) int {
-	first := t.since.IsZero()
-	if first {
-		t.since = now
+	if t.since.IsZero() {
+		t.since = now.Add(-watchPast)
 	}
 	running := map[uuid.UUID]bool{}
 	var ended []db.RunTask
@@ -166,8 +183,6 @@ func (t *tailer) read(ctx context.Context, now time.Time, changed bool, send fun
 		t.since = now
 		for _, task := range tasks {
 			switch had := t.reading[task.ID]; {
-			case !task.Running && first:
-				t.seen[task.ID] = task.Attempt
 			case !task.Running:
 				ended = append(ended, task)
 			case had != nil && had.Attempt == task.Attempt:
@@ -213,7 +228,7 @@ func (t *tailer) read(ctx context.Context, now time.Time, changed bool, send fun
 		t.seen[r.ID] = r.Attempt
 	}
 
-	t.readRunning(ctx, running, emit)
+	// Last words come before the first ones of what started after them.
 	for id, r := range t.reading {
 		if !running[id] {
 			finish(r)
@@ -223,6 +238,7 @@ func (t *tailer) read(ctx context.Context, now time.Time, changed bool, send fun
 	for _, task := range ended {
 		finish(&reading{RunTask: task}) // over before it was noticed
 	}
+	t.readRunning(ctx, running, emit)
 	return wrote
 }
 

@@ -7277,7 +7277,7 @@
     },
     "/v1/workflows/{id}/events": {
       "get": {
-        "description": "Server-sent events, until the run ends. `run` carries the run as `GET /v1/workflows/{id}` returns it, at the start and after every change. `output` carries what one of its tasks wrote since the last one: a command's output, or a language model's answer word by word. The stream may close earlier; connect again to go on.",
+        "description": "Server-sent events, until the run ends. `run` carries the run as `GET /v1/workflows/{id}` returns it, at the start and after every change. `output` carries what one of its tasks wrote since the last one: a command's output, or a language model's answer word by word. The stream may close earlier; connect again to go on. It then starts with what running tasks have written so far, and what ended in the last seconds: `offset`, in bytes, tells what is a repetition.",
         "operationId": "watchWorkflow",
         "parameters": [
           {

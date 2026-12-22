@@ -93,6 +93,83 @@ export async function stream(path, onChunk, signal) {
   }
 }
 
+// events reads a stream of server-sent events, calling onEvent with each
+// one's name and data. onSign is called whenever anything arrives, also the
+// comments that keep a quiet stream open. (EventSource can't send the key.)
+export async function events(path, onEvent, onSign, signal) {
+  let rest = "";
+  await stream(path, (chunk) => {
+    onSign();
+    const parts = (rest + chunk).split("\n\n");
+    rest = parts.pop();
+    for (const part of parts) {
+      let name = "";
+      let data = "";
+      for (const line of part.split("\n")) {
+        if (line.startsWith("event: ")) name = line.slice(7);
+        else if (line.startsWith("data: ")) data += line.slice(6);
+      }
+      if (data) onEvent(name, JSON.parse(data));
+    }
+  }, signal);
+}
+
+// followEvents keeps a stream of events open while the view is: it connects again
+// when the stream breaks, and lets go of it while the tab is hidden. onEvent
+// returns true when there is nothing more to come. onState is told whether
+// the stream is up. fallback runs when nothing arrives for a while, e.g.
+// behind a proxy that holds streams back.
+export function followEvents(path, { onOpen, onEvent, onState, fallback }) {
+  let stopped = false;
+  let current = null; // the connection's AbortController
+  let heard = 0; // when something last arrived
+  let failures = 0;
+  let timer = 0;
+  const connect = async () => {
+    clearTimeout(timer);
+    if (stopped || current || document.hidden) return;
+    const mine = (current = new AbortController());
+    let opened = false;
+    let gone = false;
+    try {
+      await events(path, (name, data) => {
+        if (!opened) onOpen();
+        opened = true;
+        failures = 0;
+        onState(true);
+        if (onEvent(name, data)) stop();
+      }, () => { heard = Date.now(); }, mine.signal);
+    } catch (err) {
+      gone = err.status >= 400 && err.status < 500;
+      if (!mine.signal.aborted && !gone) console.warn(err);
+    }
+    if (current === mine) current = null;
+    if (stopped) return;
+    onState(false);
+    if (gone) return; // no such run, or signed out
+    timer = setTimeout(connect, Math.min(250 * 2 ** failures++, 5000));
+  };
+  const seen = () => {
+    if (document.hidden) {
+      current?.abort();
+      current = null;
+    } else connect();
+  };
+  const watchdog = setInterval(() => {
+    if (!document.hidden && Date.now() - heard > 20000) fallback().catch(() => {});
+  }, 5000);
+  const stop = () => {
+    stopped = true;
+    clearTimeout(timer);
+    clearInterval(watchdog);
+    document.removeEventListener("visibilitychange", seen);
+    current?.abort();
+  };
+  document.addEventListener("visibilitychange", seen);
+  connect();
+  return stop;
+}
+
 // --- DOM -----------------------------------------------------------------------------
 
 // h builds an element. Attributes starting with "on" become listeners;

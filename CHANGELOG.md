@@ -15,7 +15,8 @@ The first release will be 0.1.0.
 - **Webhooks:** signed events from GitHub, Stripe and Standard Webhooks senders start workflows, once per event, also when no coordinator is up as they arrive.
 - **Scheduling:** cron schedules with time zones and misfire policies; queues with concurrency, rate and token limits.
 - **High availability:** standby coordinators take over within seconds; an old leader's late writes are fenced off.
-- **Operations:** a web dashboard, live task output, Prometheus metrics, OpenTelemetry traces (model calls and agents follow the GenAI conventions), an optional assistant that explains failures.
+- **Live view:** the dashboard, `conductorctl workflow watch` and any HTTP client follow a run as it happens: each change of its steps, their output, and a model's answer word by word.
+- **Operations:** a web dashboard, Prometheus metrics, OpenTelemetry traces (model calls and agents follow the GenAI conventions), an optional assistant that explains failures.
 - **Kubernetes:** a Helm chart, autoscaling on queue depth, and an operator for GitOps.
 - **Interfaces:** an HTTP API described in OpenAPI, a Go client and `conductorctl`.
 - **Retention:** `CONDUCTOR_RETENTION` deletes finished tasks and runs after a while. It is off by default.

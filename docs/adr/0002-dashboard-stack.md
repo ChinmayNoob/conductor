@@ -50,7 +50,10 @@ The static app on the JSON API.
 - The key is stored in `sessionStorage` (or `localStorage` when the user
   ticks "keep me signed in"). Revoking the key signs the dashboard out.
 - Live views poll every 2–8 s while visible. That's fine for an operator
-  console; a push channel can come later if needed.
+  console; a push channel can come later if needed. *(Update: a workflow
+  run's page now follows `GET /v1/workflows/{id}/events`. It reads the
+  stream with `fetch`, because `EventSource` can't send the key in a header,
+  and lets go of it while its tab is hidden. The other pages still poll.)*
 - Three small API additions were needed and are useful on their own: task
   search and paging, and a per-minute timeline.
 - If the dashboard outgrows plain modules (charts beyond a strip chart,

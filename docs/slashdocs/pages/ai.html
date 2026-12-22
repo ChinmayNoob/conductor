@@ -87,7 +87,7 @@ sequenceDiagram
       <li><strong>Or they come from MCP servers.</strong> Give an agent a server under <code>mcp</code> and it can use that server's tools: GitHub, a database, a browser, or Conductor itself. Every call is a durable task like the others, and the server's token stays on the workers. See <a href="{{link:task-types#agent}}">agent</a>.</li>
       <li><strong>Limits:</strong> <code>max_turns</code> (default 10), <code>max_tool_calls</code> (50), <code>max_duration</code> (15m), a <code>budget</code>, and per-tool timeouts. Hitting one fails the step, and the run compensates.</li>
       <li><strong>Tested:</strong> the end-to-end suite kills a worker in the middle of an agent's tool call and checks that the agent finishes with each call run once, except the interrupted one.</li>
-      <li>The dashboard shows an agent's whole conversation, each call, its task and its cost.</li>
+      <li><strong>You can read along.</strong> Answers are streamed from the model, so the dashboard and <code>conductorctl workflow watch -logs</code> show an agent's words as it writes them and its tools' output as they run, then the whole conversation with each call, its task and its cost. A server that can't stream is asked for the whole answer instead; one that streams without counting tokens gets an estimate of four characters a token, so that budgets still hold.</li>
     </ul>
 
     <h2 id="mcp">Conductor as a tool for Claude, Cursor and others</h2>

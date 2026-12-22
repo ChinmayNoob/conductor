@@ -247,8 +247,11 @@ th.num { text-align: right; }
 .mimic { background: var(--plate); border-radius: var(--radius); padding: 22px 18px 18px; overflow-x: auto; }
 .mimic svg { display: block; margin: 0 auto; }
 .mimic .track { fill: none; stroke: #3d4c56; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
-.mimic .track.set { stroke: var(--green); }
-.mimic .track.stop { stroke: var(--red); }
+/* The route lies on the track, and grows along it when it is set. */
+.mimic .route { fill: none; stroke: var(--green); stroke-width: 5; stroke-linejoin: round; stroke-dasharray: 100; stroke-dashoffset: 100; transition: stroke-dashoffset 0.6s ease-out; }
+.mimic .route.set { stroke-dashoffset: 0; }
+.mimic .route.stop { stroke: var(--red); stroke-dashoffset: 0; }
+.mimic .off { display: none; }
 .mimic .reverse { fill: none; stroke: var(--violet); stroke-width: 2.5; stroke-dasharray: 2 7; stroke-linecap: round; animation: reverse 0.9s linear infinite; }
 @keyframes reverse { to { stroke-dashoffset: 9; } }
 .mimic .section rect { fill: #17222a; stroke: #3d4c56; stroke-width: 1.5; rx: 5; }
@@ -258,12 +261,26 @@ th.num { text-align: right; }
 .mimic .section:focus-visible rect { stroke: var(--blue); stroke-width: 2.5; }
 .mimic .section text { fill: #dfe7ea; font: 600 12px var(--mono); letter-spacing: 0.06em; }
 .mimic .section text.sub { fill: #8797a0; font: 10px var(--mono); letter-spacing: 0.12em; }
-.mimic .bulb { stroke: rgba(0, 0, 0, 0.35); stroke-width: 1; }
+/* Track may pass behind the words: they carry their own ground. */
+.mimic .section text.said { fill: var(--amber); font: 10px var(--mono); letter-spacing: 0; stroke: var(--plate); stroke-width: 5; paint-order: stroke; }
+.mimic .bulb { stroke: rgba(0, 0, 0, 0.35); stroke-width: 1; transition: fill 0.3s; }
+.mimic .ring { fill: none; stroke-width: 2; opacity: 0; animation: ring 0.8s ease-out; }
+.mimic .ring.green { stroke: var(--green); }
+.mimic .ring.amber { stroke: var(--amber); }
+.mimic .ring.red { stroke: var(--red); }
+.mimic .ring.violet { stroke: var(--violet); }
+@keyframes ring { from { opacity: 0.9; } to { opacity: 0; transform: scale(3.2); } }
+.mimic .ring { transform-box: fill-box; transform-origin: center; }
+.mimic-foot { display: flex; justify-content: space-between; align-items: end; gap: 16px; flex-wrap: wrap; }
+.live-sign { display: inline-flex; gap: 6px; align-items: center; font: 11px var(--mono); color: #93a3ab; letter-spacing: 0.06em; }
+/* Text that is still being written has a caret. */
+.writing:is(.console:not(:empty))::after, .turn.writing pre::after { content: "▍"; color: var(--amber); animation: lamp 1s step-end infinite; }
 .mimic .halo { opacity: 0.22; }
 .mimic .live { animation: lamp 1.6s ease-in-out infinite; }
 .mimic-key { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 14px; font: 11px var(--mono); color: #93a3ab; letter-spacing: 0.06em; }
 .mimic-key span { display: inline-flex; gap: 6px; align-items: center; }
 
+.step-panel .console { margin-top: 8px; max-height: 260px; }
 .step-panel h3 { margin: 6px 0 10px; font: 600 16px var(--mono); }
 /* The items of a step with for_each. */
 .items { display: grid; grid-template-columns: repeat(auto-fill, 15px); gap: 4px; margin: 8px 0; }
@@ -310,7 +327,8 @@ a.item:hover { outline: 2px solid var(--blue); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lamp.live, .item.live, .mimic .live, .mimic .reverse { animation: none; }
+  .lamp.live, .item.live, .mimic .live, .mimic .reverse, .mimic .ring, .writing::after, .turn.writing pre::after { animation: none; }
+  .mimic .route, .mimic .bulb { transition: none; }
 }
 
 /* Lamp fills inside SVG (the mimic and its key). */

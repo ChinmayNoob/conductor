@@ -1,8 +1,9 @@
 // The dashboard's pages. Each view returns { el, stop } and keeps itself
-// current by polling the API while it is open.
+// current while it is open: a workflow run through its stream of events, the
+// others by polling the API.
 
 import {
-  api, get, stream, h, s, toast, poll, session,
+  api, get, stream, followEvents, h, s, toast, poll, session,
   shortID, ago, took, when, span, statusEl, lampOf, terminalTask, terminalWorkflow,
 } from "./core.js";
 import * as mimic from "./mimic.js";
@@ -428,8 +429,16 @@ export function workflow([id]) {
   const stepPanel = h("div", {});
   const stepsTable = h("div", {});
   let selected = null;
+  let picked = false; // by hand
   let run = null;
   let stepTask = null; // the selected step's task, for its output
+  let said = new Map(); // what each task wrote while we listened, latest last
+  const live = h("span", { class: "live-sign" });
+  const map = mimic.create((name) => {
+    picked = true;
+    select(name);
+  });
+  board.append(map.el, h("div", { class: "mimic-foot" }, mimic.key(), live));
 
   const pickDefault = (steps) =>
     steps.find((st) => st.status === "FAILED" || st.status === "COMPENSATION_FAILED")?.name ||
@@ -444,7 +453,6 @@ export function workflow([id]) {
     const decide = (verb) => async () => {
       await api("POST", `/workflows/${run.id}/steps/${encodeURIComponent(st.name)}/${verb}`, { comment: comment.value });
       toast(verb === "approve" ? "Approved" : "Rejected");
-      refresh();
     };
     return h("div", { class: "wait" },
       h("span", { class: "plate" }, w.kind === "approval" ? "Waiting for approval" : "Waiting for signal"),
@@ -460,17 +468,18 @@ export function workflow([id]) {
           }
           await api("POST", `/workflows/${run.id}/signals/${encodeURIComponent(w.message)}`, payload);
           toast("Signal sent");
-          refresh();
         }, "primary")),
       !w.waiting && w.decided_by && h("div", { class: "faint" }, "Decided by " + w.decided_by));
   };
 
   const agentEl = h("div", {});
-  let agentFor = null;
+  let agentFor = null; // the step and turn it was loaded for
+  let agentNow = null;
   const loadAgent = async (st) => {
     const a = await get("/agent-runs/" + st.agent_run_id);
     if (selected !== st.name) return;
-    const said = (m) => {
+    agentNow = a;
+    const text = (m) => {
       const calls = (m.tool_calls || []).map((c) => `${c.name}(${c.arguments})`).join(", ");
       return [m.content, calls && "→ " + calls].filter(Boolean).join("\n");
     };
@@ -480,7 +489,8 @@ export function workflow([id]) {
       a.error && h("div", { class: "banner red", style: "margin-top:8px" }, h("span", { class: "lamp red" }), h("div", { class: "mono" }, a.error)),
       h("div", { class: "transcript" }, (a.messages || []).filter((m) => m.role !== "system").map((m) =>
         h("div", { class: "turn " + m.role }, h("span", { class: "who" }, m.role === "tool" ? "tool result" : m.role),
-          h("pre", {}, said(m).slice(0, 1500))))),
+          h("pre", {}, text(m).slice(0, 1500))))),
+      speechEl,
       table([
         { label: "Turn", num: true, cell: (c) => c.turn },
         { label: "Call", cell: (c) => c.role === "llm" ? "model" : c.role === "list" ? "tools of " + c.tool_call_id : "tool " + (c.tool_call_id || "") },
@@ -488,6 +498,54 @@ export function workflow([id]) {
         { label: "Tries", num: true, cell: (c) => c.attempt },
         { label: "Task", cell: (c) => h("a", { class: "mono", href: "#/tasks/" + c.task_id }, shortID(c.task_id)) },
       ], a.tasks || [])));
+    drawOutput();
+  };
+
+  // What the selected step writes, while it does. An agent's words join its
+  // conversation; anything else has a console, for a list one per item that
+  // wrote lately.
+  const outputEl = h("div", {});
+  const speechEl = h("div", { class: "transcript" });
+  const consoles = new Map();
+  const wrote = (st) => [...said.values()].filter((o) => o.step === st.name);
+  const drawOutput = () => {
+    const st = run?.steps.find((x) => x.name === selected);
+    if (!st) return;
+    const running = lampOf(st.status).live;
+    const speech = [];
+    if (agentNow && agentNow.id === st.agent_run_id && agentNow.status === "RUNNING") {
+      const role = agentNow.phase === "act" ? "tool" : "llm";
+      for (const o of wrote(st)) if (o.turn === agentNow.turn && o.role === role && !o.undo) speech.push(o);
+    }
+    replace(speechEl, speech.map((o) =>
+      h("div", { class: "turn writing " + (o.role === "llm" ? "assistant" : "tool") },
+        h("span", { class: "who" }, o.role === "llm" ? "assistant, writing" : "tool, running"), h("pre", {}, o.text))));
+
+    let shown = wrote(st).filter((o) => !o.role).slice(-4);
+    if (!st.items) shown = shown.slice(-1); // the latest attempt, or the undo
+    if (!shown.length && stepTask && stepTask.id === st.task_id && stepTask.output) shown = [{ task_id: stepTask.id, attempt: stepTask.attempt, text: stepTask.output }];
+    const keys = new Set(shown.map((o) => o.task_id + o.attempt));
+    for (const [k, c] of consoles) {
+      if (keys.has(k)) continue;
+      c.el.remove();
+      consoles.delete(k);
+    }
+    for (const o of shown) {
+      const k = o.task_id + o.attempt;
+      let c = consoles.get(k);
+      if (!c) {
+        const title = (o.undo ? "Undo output" : "Output") + (o.item !== undefined ? ` · item ${o.item}` : "") + (o.attempt > 1 ? ` · attempt ${o.attempt}` : "");
+        const pre = h("pre", { class: "console", tabindex: "0" });
+        c = { pre, el: h("div", { style: "margin-top:14px" }, h("span", { class: "plate" }, title), pre) };
+        consoles.set(k, c);
+        outputEl.append(c.el);
+      }
+      // Follow the output's end, unless somebody scrolled up to read.
+      const atEnd = c.pre.scrollHeight - c.pre.scrollTop - c.pre.clientHeight < 40;
+      c.pre.textContent = o.text;
+      c.pre.classList.toggle("writing", running);
+      if (atEnd) c.pre.scrollTop = c.pre.scrollHeight;
+    }
   };
 
   // The items of a step with for_each, as a grid of lamps.
@@ -509,15 +567,21 @@ export function workflow([id]) {
       failed.map((it) => h("div", { class: "mono soft" }, about(it)))));
   };
 
+  // drawStep shows the selected step. It only redraws one that changed: a
+  // comment somebody is typing must survive the news from other steps.
+  let drawn = "";
   const drawStep = () => {
     const st = run.steps.find((x) => x.name === selected);
     if (!st) return replace(stepPanel);
-    if (st.agent_run_id && agentFor !== st.name) {
-      agentFor = st.name;
-      replace(agentEl);
+    if (JSON.stringify(st) === drawn) return;
+    drawn = JSON.stringify(st);
+    const agentState = st.agent_run_id && [st.name, st.status, JSON.stringify(st.agent)].join();
+    if (agentState && agentFor !== agentState) {
+      if (!agentFor?.startsWith(st.name + ",")) replace(agentEl);
+      agentFor = agentState;
       loadAgent(st).catch(() => {});
-    } else if (!st.agent_run_id) {
-      agentFor = null;
+    } else if (!agentState) {
+      agentFor = agentNow = null;
       replace(agentEl);
     }
     const itemsNow = st.items && st.name + JSON.stringify(st.items);
@@ -546,28 +610,29 @@ export function workflow([id]) {
         itemsEl,
         outputs.length > 0 && h("div", { style: "margin-top:14px" }, h("span", { class: "plate" }, "Outputs"),
           h("div", { class: "outputs", style: "margin-top:8px" }, outputs.map(([k, v]) => h("code", {}, `${k}=${v.length > 600 ? v.slice(0, 600) + "…" : v}`)))),
-        stepTask && stepTask.id === st.task_id && h("div", { style: "margin-top:14px" },
-          h("span", { class: "plate" }, "Output"),
-          h("pre", { class: "console", style: "margin-top:8px;max-height:260px" }, (stepTask.output || "").split("\n").slice(-60).join("\n"))))));
+        outputEl)));
+    drawOutput();
   };
 
   const select = async (name) => {
     selected = name;
-    stepTask = null;
     drawBoard();
     drawStep();
-    const st = run.steps.find((x) => x.name === name);
-    if (st?.task_id) {
-      try {
-        stepTask = await get("/tasks/" + st.task_id);
-        if (selected === name) drawStep();
-      } catch { /* the step panel works without it */ }
-    }
+    await loadOutput();
   };
 
-  const drawBoard = () => {
-    replace(board, mimic.render(run.steps, selected, select), mimic.key());
+  // loadOutput fetches the stored output of a step that ended before we
+  // listened.
+  const loadOutput = async () => {
+    const st = run.steps.find((x) => x.name === selected);
+    if (!st?.task_id || st.task_id === stepTask?.id || lampOf(st.status).live || wrote(st).length) return;
+    try {
+      stepTask = await get("/tasks/" + st.task_id);
+      drawOutput();
+    } catch { /* the step panel works without it */ }
   };
+
+  const drawBoard = () => map.update(run.steps, selected, (st) => wrote(st).pop()?.text || "");
 
   const diagnose = (w) => {
     const failed = w.steps.filter((st) => st.status === "FAILED");
@@ -595,9 +660,11 @@ export function workflow([id]) {
       h("div", {}, h("span", { class: "title" }, title), lines));
   };
 
-  const refresh = async () => {
-    const w = await get("/workflows/" + id);
+  // show draws a new state of the run. Until somebody picks a step, the
+  // panel goes along with the run.
+  const show = (w) => {
     run = w;
+    if (!picked) selected = pickDefault(w.steps);
     if (!selected || !w.steps.some((st) => st.name === selected)) selected = pickDefault(w.steps);
     replace(head, h("div", { class: "head" },
       h("div", {}, h("div", { class: "plate" }, "Workflow run · " + w.workflow + (w.version ? ` v${w.version}` : "")),
@@ -610,9 +677,7 @@ export function workflow([id]) {
           toast("Cancelling: completed steps will be undone");
         }, "danger"))));
     replace(banner, diagnose(w));
-    drawBoard();
-    if (!stepTask || terminalWorkflow(w.status)) await select(selected);
-    else drawStep();
+    select(selected);
     replace(stepsTable, table([
       { label: "Step", cell: (st) => h("span", { class: "mono" }, st.name) },
       { label: "Status", cell: (st) => statusEl(st.status) },
@@ -622,16 +687,31 @@ export function workflow([id]) {
     ], w.steps));
   };
 
-  const facts = h("div", {});
-  const el = h("div", {}, head, banner, board, h("div", { class: "grid cols-2", style: "margin-top:16px" }, stepPanel, panel("All steps", stepsTable)), facts);
-  let stop = poll(async () => {
-    await refresh();
-    if (terminalWorkflow(run.status)) { // finished: stop the fast refresh
-      stop();
-      stop = () => {};
-    }
-  }, 2000);
-  return { el, stop: () => stop() };
+  const hear = (o) => {
+    const key = o.task_id + o.attempt;
+    const before = said.get(key);
+    said.delete(key); // to the end: it spoke last
+    said.set(key, { ...o, text: ((before?.text || "") + o.text).slice(-100000) });
+    drawBoard();
+    if (o.step === selected) drawOutput();
+  };
+
+  const el = h("div", {}, head, banner, board, h("div", { class: "grid cols-2", style: "margin-top:16px" }, stepPanel, panel("All steps", stepsTable)));
+  const stop = followEvents(`/workflows/${id}/events`, {
+    onOpen: () => { said = new Map(); }, // running tasks are told from their start
+    onEvent: (name, data) => {
+      if (name === "output") hear(data);
+      if (name !== "run") return false;
+      show(data);
+      const over = terminalWorkflow(data.status);
+      if (over) replace(live);
+      return over;
+    },
+    onState: (up) => replace(live, h("span", { class: "lamp " + (up ? "green live" : "amber") }), up ? "LIVE" : "RECONNECTING"),
+    fallback: async () => show(await get("/workflows/" + id)),
+  });
+  get("/workflows/" + id).then((w) => run || show(w)).catch((err) => replace(head, errorNote(err)));
+  return { el, stop };
 }
 
 // --- workers, schedules, dead letter ------------------------------------------------------

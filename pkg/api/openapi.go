@@ -136,7 +136,7 @@ var operations = map[string]operation{
 	"GET /v1/workflows/{id}": {id: "getWorkflow", tag: "Workflow runs", summary: "Get a run with its steps",
 		responses: map[int]any{200: workflowJSON{}}, errors: []int{404}},
 	"GET /v1/workflows/{id}/events": {id: "watchWorkflow", tag: "Workflow runs", summary: "Follow a run live",
-		description: "Server-sent events, until the run ends. `run` carries the run as `GET /v1/workflows/{id}` returns it, at the start and after every change. `output` carries what one of its tasks wrote since the last one: a command's output, or a language model's answer word by word. The stream may close earlier; connect again to go on.",
+		description: "Server-sent events, until the run ends. `run` carries the run as `GET /v1/workflows/{id}` returns it, at the start and after every change. `output` carries what one of its tasks wrote since the last one: a command's output, or a language model's answer word by word. The stream may close earlier; connect again to go on. It then starts with what running tasks have written so far, and what ended in the last seconds: `offset`, in bytes, tells what is a repetition.",
 		query:       []parameter{{"output", "Whether to send `output` events.", object{"type": "boolean", "default": true}}},
 		text:        "text/event-stream", responses: map[int]any{200: ""}, errors: []int{404}},
 	"GET /v1/workflows/{id}/steps/{step}/items": {id: "listStepItems", tag: "Workflow runs", summary: "The items of a step with for_each, in order",

@@ -50,6 +50,7 @@ curl -s -H "Authorization: Bearer $CONDUCTOR_API_KEY" \
         <tr><td><code>POST /v1/workflows</code></td><td>Start a run: <code>{"workflow": NAME, "version": 0, "input": {...}, "idempotency_key": "..."}</code></td></tr>
         <tr><td><code>GET /v1/workflows</code></td><td>List runs; <code>status</code>, <code>workflow</code>, <code>limit</code></td></tr>
         <tr><td><code>GET /v1/workflows/{id}</code></td><td>A run with every step, outputs, waits and model spend</td></tr>
+        <tr><td><code>GET /v1/workflows/{id}/events</code></td><td>The same, <a href="#live">live</a>: its state after every change, and what its tasks write</td></tr>
         <tr><td><code>POST /v1/workflows/{id}/cancel</code></td><td>Cancel running steps and compensate</td></tr>
         <tr><td><code>POST /v1/workflows/{id}/steps/{step}/approve</code>, <code>…/reject</code></td><td>Decide an approval step; body <code>{"comment": "..."}</code></td></tr>
         <tr><td><code>POST /v1/workflows/{id}/signals/{name}</code></td><td>Send a signal; the JSON body becomes the step's outputs</td></tr>
@@ -57,6 +58,22 @@ curl -s -H "Authorization: Bearer $CONDUCTOR_API_KEY" \
         <tr><td><code>GET /v1/agent-runs/{id}</code></td><td>An agent's conversation, calls and their tasks</td></tr>
       </tbody>
     </table></div>
+
+    <h3 id="live">Following a run live</h3>
+    <p><code>GET /v1/workflows/{id}/events</code> answers with <a href="https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events">server-sent events</a> until the run ends:</p>
+<pre><code>curl -N -H "Authorization: Bearer $CONDUCTOR_API_KEY" "$CONDUCTOR_URL/v1/workflows/$ID/events"
+
+event: run
+data: {"id":"…","status":"RUNNING","steps":[{"name":"research","status":"RUNNING","agent":{"turn":2,"phase":"think","tool_calls":1}}]}
+
+event: output
+data: {"step":"research","task_id":"…","attempt":1,"turn":2,"role":"llm","offset":0,"text":"The pages agree "}</code></pre>
+    <ul>
+      <li><strong><code>run</code></strong> is the run as <code>GET /v1/workflows/{id}</code> returns it: first at once, then after every change. Changes a few milliseconds apart may arrive as one.</li>
+      <li><strong><code>output</code></strong> is new text from a task: a command's output, or a model's answer word by word. It names the step, and where they apply the <code>item</code> of a list, the agent's <code>turn</code> and <code>role</code>, and <code>undo</code> for a compensation. At most 20 tasks are read at once. <code>?output=false</code> leaves these events out.</li>
+      <li><strong>Connect again</strong> if the stream ends before the run does: the API closes it when it restarts, and after 15 minutes. The new stream begins with the state now, what running tasks have written so far, and what ended in the last ten seconds. <code>offset</code> (in bytes, within the attempt) shows what you have already.</li>
+    </ul>
+    <p>The dashboard, <code>conductorctl workflow watch</code> and the Go client's <code>WatchWorkflow</code> all use this stream. A proxy in between must not buffer it; nginx is told so by a header.</p>
 
     <h2 id="schedules">Schedules, webhooks, queues and the assistant</h2>
     <div class="table-wrap"><table>
@@ -109,7 +126,8 @@ conductorctl workflow apply -f file.yaml
 conductorctl workflow defs
 conductorctl workflow show NAME [-version N]
 conductorctl workflow start NAME [-input JSON] [-version N] [-key K] [-wait]
-conductorctl workflow get|watch|cancel ID
+conductorctl workflow get|cancel ID
+conductorctl workflow watch [-logs] ID
 conductorctl workflow approve|reject ID STEP [-comment C]
 conductorctl workflow signal ID NAME [-data JSON]
 conductorctl workflow list [-limit N]
@@ -164,7 +182,7 @@ task, err = c.WaitForTask(ctx, task.ID)
 wf, err := c.StartWorkflow(ctx, client.WorkflowRequest{
     Workflow: "order_pipeline", Input: map[string]any{"order_id": "A1"}, IdempotencyKey: "order-A1",
 })
-wf, err = c.WaitForWorkflow(ctx, wf.ID)
+wf, err = c.WaitForWorkflow(ctx, wf.ID) // or WatchWorkflow, to follow it live
 fmt.Println(wf.Status, wf.Step("charge_card").Outputs["charge"])
 
 // Another namespace (admin keys).
@@ -176,7 +194,7 @@ teamA := c.WithNamespace("team-a")</code></pre>
     <ul>
       <li><strong>Overview:</strong> waiting and running work, the last hour's outcomes, queues, recent failures, active runs.</li>
       <li><strong>Tasks</strong> and a task's page: search and filter, every attempt, live output, outputs, the assistant's explanation of a failure.</li>
-      <li><strong>Workflow runs:</strong> a live diagram of the run; the failed step, why, and what was compensated, in one banner; approvals and signals; agent conversations and model spend.</li>
+      <li><strong>Workflow runs:</strong> a diagram of the run that changes as its steps do, with the last words each running step wrote under it, and an agent's answer as the model writes it; the failed step, why, and what was compensated, in one banner; approvals and signals; agent conversations and model spend.</li>
       <li><strong>Approvals, workers, schedules, webhooks with what they received, queues, the dead-letter queue</strong>, and an <strong>assistant</strong> page for questions and drafted workflows.</li>
     </ul>
     <p>Actions: cancel tasks and runs, requeue from the dead-letter queue, pause or resume queues, schedules and webhooks, run a schedule now, replay a webhook's event, approve or reject, send a signal.</p>

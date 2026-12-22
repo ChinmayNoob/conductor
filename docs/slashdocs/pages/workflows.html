@@ -189,10 +189,10 @@ conductorctl workflow start order_pipeline -version 3 -input '{"order_id": "B7"}
     <h2 id="running">Running and controlling runs</h2>
 <pre><code>conductorctl workflow start NAME [-input JSON] [-version N] [-key IDEMPOTENCY_KEY] [-wait]
 conductorctl workflow get RUN_ID                  # status, each step, outputs, errors
-conductorctl workflow watch RUN_ID                # follow it until it finishes
+conductorctl workflow watch [-logs] RUN_ID        # follow it live; -logs also prints what its steps write
 conductorctl workflow cancel RUN_ID               # cancel running steps, compensate completed ones
 conductorctl workflow list -limit 20</code></pre>
-    <p>A run started with an idempotency key (<code>-key</code>) is created once: starting it again with the same key returns the first run. The dashboard draws each run as a live diagram: green steps done, the failed step marked with its error, and compensation drawn back along the route.</p>
+    <p>A run started with an idempotency key (<code>-key</code>) is created once: starting it again with the same key returns the first run. The dashboard draws each run as a diagram that changes while you look: running steps with their latest output, green steps done, the failed step marked with its error, and compensation drawn back along the route.</p>
 
     <h2 id="webhooks">Started by another service: webhooks</h2>
     <p>A webhook starts a run for each event another service sends: a pull request on GitHub, a payment at Stripe, a sign-up in your own application.</p>

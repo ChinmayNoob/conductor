@@ -284,7 +284,7 @@ Every `/v1` route needs `Authorization: Bearer <api key>`. Admin keys may add `X
 |---|---|
 | Tasks | `POST /v1/tasks` · `GET /v1/tasks?status=&queue=&q=&before=` · `GET /v1/tasks/{id}` · `GET /v1/tasks/{id}/logs?follow=true` · `GET /v1/tasks/{id}/attempts` · `POST /v1/tasks/{id}/cancel` · `POST /v1/tasks/{id}/requeue` · `GET /v1/dead-letter` · `GET /v1/stats` · `GET /v1/stats/timeline` |
 | Definitions | `PUT /v1/workflow-definitions` (YAML or JSON body) · `GET /v1/workflow-definitions` · `GET /v1/workflow-definitions/{name}?version=&format=yaml` |
-| Runs | `POST /v1/workflows` · `GET /v1/workflows` · `GET /v1/workflows/{id}` · `POST /v1/workflows/{id}/cancel` |
+| Runs | `POST /v1/workflows` · `GET /v1/workflows` · `GET /v1/workflows/{id}` · `GET /v1/workflows/{id}/events` · `POST /v1/workflows/{id}/cancel` |
 | Schedules | `POST /v1/schedules` · `GET /v1/schedules` · `GET`/`DELETE /v1/schedules/{name}` · `POST /v1/schedules/{name}/{pause,resume,trigger}` |
 | Webhooks | `POST /v1/webhooks` · `GET /v1/webhooks` · `GET`/`PUT`/`DELETE /v1/webhooks/{name}` · `POST /v1/webhooks/{name}/{pause,resume}` · `GET /v1/webhooks/{name}/events` · `GET /v1/webhooks/{name}/events/{id}` · `POST /v1/webhooks/{name}/events/{id}/replay` · `POST /hooks/{namespace}/{name}` (for the sender: signed, no key) |
 | Queues | `GET /v1/queues` · `PUT`/`DELETE /v1/queues/{name}` |
@@ -304,14 +304,15 @@ wf, _ = c.WaitForWorkflow(ctx, wf.ID)
 
 ## Dashboard and observability
 
-**Dashboard** at `/ui` (`/` redirects there), built into the binary. Sign in with an API key; it acts with that key's permissions. It shows what is running and waiting, every task with its attempts and live output, workflow runs drawn as a live diagram of which step failed and what was undone, approvals waiting for a decision, agent conversations, and workers, schedules and the dead-letter queue. You can cancel, requeue, pause or resume queues and schedules, and run schedules now. Design notes: [ADR 0002](docs/adr/0002-dashboard-stack.md).
+**Dashboard** at `/ui` (`/` redirects there), built into the binary. Sign in with an API key; it acts with that key's permissions. It shows what is running and waiting, every task with its attempts and live output, workflow runs drawn as a diagram that moves as the steps do, with their output and an agent's answer as it is written, and shows which step failed and what was undone, approvals waiting for a decision, agent conversations, and workers, schedules and the dead-letter queue. You can cancel, requeue, pause or resume queues and schedules, and run schedules now. Design notes: [ADR 0002](docs/adr/0002-dashboard-stack.md).
 
-![The dashboard's workflow run page: the failed step, why, and what was undone](docs/images/dashboard-workflow.png)
+![A workflow run in the dashboard, live: an agent writes its answer, a list is worked through, the last step fails and the first is undone](docs/images/dashboard-live.gif)
 
-**Live output** from the CLI or HTTP:
+**Live output** from the CLI or HTTP (a run's changes and output are one stream of server-sent events, `GET /v1/workflows/{id}/events`):
 
 ```bash
 conductorctl task logs <id> -f      # follows a running task, across retries
+conductorctl workflow watch -logs <id>   # a run: every change and all its steps write
 conductorctl task attempts <id>     # every attempt, and why each one failed
 ```
 

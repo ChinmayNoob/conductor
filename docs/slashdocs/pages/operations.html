@@ -76,6 +76,7 @@ conductorctl workers           # every worker: address, labels, slots, running, 
     </table></div>
     <h3 id="tracing">Traces and logs</h3>
     <p>Set <code>OTEL_EXPORTER_OTLP_ENDPOINT</code> to export OpenTelemetry traces over OTLP gRPC (the standard <code>OTEL_*</code> variables apply). A task's trace runs from the HTTP request, through its wait in the queue (the trace context is stored on the task), the dispatch and the worker, into the task itself, which receives <code>TRACEPARENT</code>. A workflow's steps share their run's trace. Logs are structured (<code>CONDUCTOR_LOG_FORMAT=json</code> or <code>text</code>) and carry task, workflow and worker IDs.</p>
+    <p>Model calls and agents follow OpenTelemetry's <a href="https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0/docs/gen-ai">conventions for generative AI</a>, version 0.1.0, so tools that understand them can show models, tokens and tool use. A model call is a <code>chat MODEL</code> span with its token counts and finish reason; an agent run is <code>invoke_agent STEP</code>, with its model calls and an <code>execute_tool NAME</code> span per tool call below it, even if a coordinator failed over in the middle. Prompts, answers and tool arguments are never put in traces, but error messages are. The conventions are still in development, so expect names to change when Conductor moves to a newer version.</p>
     <h3 id="health">Health endpoints</h3>
     <div class="table-wrap"><table>
       <thead><tr><th>Endpoint</th><th>Port</th><th>Healthy when</th></tr></thead>

@@ -137,6 +137,7 @@ func (s *Server) CancelWorkflow(ctx context.Context, req *grpcapi.CancelWorkflow
 func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 	log := s.log.With("workflow_id", wfID)
 	var toKill []uuid.UUID
+	var spans []tracing.Finished
 	createdTasks := false
 	var finished db.WorkflowStatus // set when this pass ends the run
 	compensations := 0
@@ -147,7 +148,7 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 
 	advance := func(tx *db.DB) error {
 		// A transaction that is run again starts over.
-		toKill, createdTasks, finished, compensations = nil, false, "", 0
+		toKill, spans, createdTasks, finished, compensations = nil, nil, false, "", 0
 		wf, err := tx.LockWorkflow(ctx, wfID)
 		if err != nil || wf == nil || wf.Status.Terminal() {
 			return err
@@ -330,11 +331,11 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 					continue
 				}
 				if step.AgentRunID != nil {
-					kill, err := cancelAgent(ctx, tx, *step.AgentRunID)
+					kill, ended, err := cancelAgent(ctx, tx, wf, *step.AgentRunID)
 					if err != nil {
 						return err
 					}
-					toKill = append(toKill, kill...)
+					toKill, spans = append(toKill, kill...), append(spans, ended...)
 					continue
 				}
 				if step.TaskID == nil {
@@ -386,6 +387,9 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 		metrics.WorkflowsFinished.WithLabelValues(namespace, string(finished)).Inc()
 	}
 	metrics.StepsCompensated.Add(float64(compensations))
+	for _, span := range spans {
+		span.Record()
+	}
 	for _, id := range toKill {
 		s.killOnWorker(ctx, id)
 	}

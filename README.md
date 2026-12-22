@@ -275,7 +275,7 @@ conductorctl task logs <id> -f      # follows a running task, across retries
 conductorctl task attempts <id>     # every attempt, and why each one failed
 ```
 
-**Metrics:** every process serves Prometheus metrics on `:9090` (`CONDUCTOR_METRICS_LISTEN`). **Tracing:** set `OTEL_EXPORTER_OTLP_ENDPOINT` to send OpenTelemetry traces; a task's trace runs from the HTTP request through the queue into the task, which gets `TRACEPARENT`. To run all of it locally:
+**Metrics:** every process serves Prometheus metrics on `:9090` (`CONDUCTOR_METRICS_LISTEN`). **Tracing:** set `OTEL_EXPORTER_OTLP_ENDPOINT` to send OpenTelemetry traces; a task's trace runs from the HTTP request through the queue into the task, which gets `TRACEPARENT`. Model calls, agents and their tool calls follow the OpenTelemetry [GenAI conventions](https://github.com/open-telemetry/semantic-conventions-genai) (v0.1.0). To run all of it locally:
 
 ```bash
 OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317 docker compose --profile observability up -d --build --scale worker=3

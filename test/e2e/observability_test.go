@@ -155,6 +155,96 @@ func jaegerSpans(t *testing.T, jaeger, traceID string) []string {
 	return out
 }
 
+// TestAgentTrace checks that an agent run's trace nests the way tools for
+// AI traces expect: the run, below it its model and tool calls, and below
+// those the tasks that made them.
+func TestAgentTrace(t *testing.T) {
+	needMockLLM(t)
+	jaeger := env("E2E_JAEGER_URL", "")
+	if jaeger == "" {
+		t.Skip("set E2E_JAEGER_URL")
+	}
+	c := newClient(t)
+	name := uniqueName("traced-agent")
+	applyDefinition(t, c, fmt.Sprintf(`
+name: %s
+steps:
+  - name: investigate
+    type: agent
+    agent:
+      prompt: '[[mock: {"tool_calls": [[{"name": "lookup", "arguments": {}}]], "answer": "done"}]]'
+      tools: [{name: lookup, run: echo found}]
+`, name))
+	wf := waitWorkflow(t, c, startWorkflow(t, c, name, nil).ID, time.Minute)
+	if wf.Status != "COMPLETED" || wf.TraceID == "" {
+		t.Fatalf("workflow %s, trace %q: %s", wf.Status, wf.TraceID, wf.ErrorMessage)
+	}
+
+	// Each span as the path of names from the root.
+	want := []string{
+		"invoke_agent investigate > dispatch > grpcapi.WorkerService/SubmitTask",
+		"invoke_agent investigate > execute_tool lookup > dispatch",
+		"run llm > chat ",
+	}
+	var paths string
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(time.Second) {
+		paths = strings.Join(jaegerPaths(t, jaeger, wf.TraceID), "\n")
+		missing := false
+		for _, w := range want {
+			missing = missing || !strings.Contains(paths, w)
+		}
+		if !missing {
+			return
+		}
+	}
+	t.Fatalf("trace %s is missing one of %q; it has:\n%s", wf.TraceID, want, paths)
+}
+
+// jaegerPaths returns every span of a trace with its ancestors: "a > b > c".
+func jaegerPaths(t *testing.T, jaeger, traceID string) []string {
+	t.Helper()
+	resp, err := http.Get(jaeger + "/api/traces/" + traceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	type span struct {
+		SpanID        string `json:"spanID"`
+		OperationName string `json:"operationName"`
+		References    []struct {
+			SpanID string `json:"spanID"`
+		} `json:"references"`
+	}
+	var body struct {
+		Data []struct {
+			Spans []span `json:"spans"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil // not indexed yet
+	}
+	var out []string
+	for _, tr := range body.Data {
+		byID := make(map[string]span)
+		for _, s := range tr.Spans {
+			byID[s.SpanID] = s
+		}
+		for _, s := range tr.Spans {
+			path := s.OperationName
+			for cur, depth := s, 0; len(cur.References) > 0 && depth < 20; depth++ {
+				parent, ok := byID[cur.References[0].SpanID]
+				if !ok {
+					path = "(missing) > " + path
+					break
+				}
+				path, cur = parent.OperationName+" > "+path, parent
+			}
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
 // lockedBuffer collects streamed output from another goroutine.
 type lockedBuffer struct {
 	mu  sync.Mutex

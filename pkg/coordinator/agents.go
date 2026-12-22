@@ -14,6 +14,7 @@ import (
 	"github.com/ChinmayNoob/conductor/pkg/llm"
 	"github.com/ChinmayNoob/conductor/pkg/task"
 	"github.com/ChinmayNoob/conductor/pkg/text"
+	"github.com/ChinmayNoob/conductor/pkg/tracing"
 	"github.com/ChinmayNoob/conductor/pkg/workflow"
 	"github.com/google/uuid"
 )
@@ -34,6 +35,7 @@ import (
 // agentState is what a run needs beyond its conversation: the resolved spec
 // and how its tasks are scheduled.
 type agentState struct {
+	Name       string             `json:"name,omitempty"` // the step's
 	Agent      workflow.AgentSpec `json:"agent"`
 	Env        map[string]string  `json:"env,omitempty"`
 	Queue      string             `json:"queue"`
@@ -52,7 +54,7 @@ const (
 // startAgent creates an agent step's run and its first model call.
 func (s *Server) startAgent(ctx context.Context, tx *db.DB, wf *db.Workflow, step *db.StepState, spec *workflow.TaskSpec) error {
 	st := agentState{
-		Agent: *spec.Agent, Env: spec.Env, Queue: spec.Queue, Priority: spec.Priority, Retries: spec.Retries,
+		Name: step.Name, Agent: *spec.Agent, Env: spec.Env, Queue: spec.Queue, Priority: spec.Priority, Retries: spec.Retries,
 		RetryDelay: spec.RetryDelay, Timeout: spec.Timeout, Labels: spec.Labels,
 	}
 	var msgs []llm.Message
@@ -102,7 +104,7 @@ func (s *Server) agentModelCall(ctx context.Context, tx *db.DB, wf *db.Workflow,
 		Priority: st.Priority, MaxRetries: st.Retries,
 		RetryDelaySeconds: max(1, int(math.Ceil(st.RetryDelay.Seconds()))),
 		TimeoutSeconds:    max(1, int(math.Ceil(st.Timeout.Seconds()))),
-		WorkflowID:        &wf.ID, TraceParent: wf.TraceParent,
+		WorkflowID:        &wf.ID, TraceParent: tracing.ChildOf(wf.TraceParent, agentSeed(run.ID)),
 		AgentRunID: &run.ID, AgentTurn: run.Turn, AgentRole: db.AgentRoleLLM,
 		IdempotencyKey: fmt.Sprintf("agent:%s:%d:%s", run.ID, run.Turn, llmRole),
 	}
@@ -148,9 +150,9 @@ func agentToolCall(ctx context.Context, tx *db.DB, wf *db.Workflow, run *db.Agen
 		Priority:     st.Priority, MaxRetries: st.Retries,
 		RetryDelaySeconds: max(1, int(math.Ceil(st.RetryDelay.Seconds()))),
 		TimeoutSeconds:    max(1, int(math.Ceil(timeout.Seconds()))),
-		WorkflowID:        &wf.ID, TraceParent: wf.TraceParent,
+		WorkflowID:        &wf.ID, TraceParent: tracing.ChildOf(wf.TraceParent, toolSeed(run, call.ID)),
 		AgentRunID: &run.ID, AgentTurn: run.Turn, AgentRole: db.AgentRoleTool, ToolCallID: call.ID,
-		IdempotencyKey: fmt.Sprintf("agent:%s:%d:%s", run.ID, run.Turn, call.ID),
+		IdempotencyKey: toolSeed(run, call.ID),
 	}
 	_, _, err := tx.CreateTask(ctx, n)
 	return err
@@ -161,10 +163,11 @@ func (s *Server) advanceAgent(ctx context.Context, runID uuid.UUID) {
 	log := s.log.With("agent_run_id", runID)
 	var finished *uuid.UUID // the workflow to reconcile when the run ends
 	var toKill []uuid.UUID
+	var spans []tracing.Finished
 	created := false
 
 	advance := func(tx *db.DB) error {
-		finished, toKill, created = nil, nil, false // a transaction run again starts over
+		finished, toKill, spans, created = nil, nil, nil, false // a transaction run again starts over
 		run, err := tx.LockAgentRun(ctx, runID)
 		if err != nil || run == nil || run.Status != "RUNNING" {
 			return err
@@ -211,6 +214,14 @@ func (s *Server) advanceAgent(ctx context.Context, runID uuid.UUID) {
 				}
 			}
 			finished = &run.WorkflowID
+			if run.Phase == db.AgentAct && len(spans) == 0 {
+				spans = toolSpans(wf, run, &st, lastCalls(msgs), tasks)
+			}
+			all, err := tx.AgentTasks(ctx, run.ID, 0)
+			if err != nil {
+				return err
+			}
+			spans = append(spans, agentSpan(wf, run, &st, all))
 			log.Info("Agent run finished", "status", status, "turns", run.Turn, "tool_calls", run.ToolCalls, "reason", reason)
 			return save()
 		}
@@ -303,6 +314,7 @@ func (s *Server) advanceAgent(ctx context.Context, runID uuid.UUID) {
 					return nil // still acting
 				}
 			}
+			spans = toolSpans(wf, run, &st, calls, tasks)
 			for _, c := range calls {
 				msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: c.ID, Content: toolResult(&st, c, byCall[c.ID])})
 			}
@@ -329,6 +341,9 @@ func (s *Server) advanceAgent(ctx context.Context, runID uuid.UUID) {
 		}
 		return
 	}
+	for _, span := range spans {
+		span.Record()
+	}
 	for _, id := range toKill {
 		s.killOnWorker(ctx, id)
 	}
@@ -341,31 +356,38 @@ func (s *Server) advanceAgent(ctx context.Context, runID uuid.UUID) {
 }
 
 // cancelAgent stops a run its workflow no longer needs. It returns the
-// tasks to kill on their workers.
-func cancelAgent(ctx context.Context, tx *db.DB, runID uuid.UUID) ([]uuid.UUID, error) {
+// tasks to kill on their workers, and the spans to record.
+func cancelAgent(ctx context.Context, tx *db.DB, wf *db.Workflow, runID uuid.UUID) (kill []uuid.UUID, spans []tracing.Finished, err error) {
 	run, err := tx.LockAgentRun(ctx, runID)
 	if err != nil || run == nil || run.Status != "RUNNING" {
-		return nil, err
+		return nil, nil, err
 	}
-	tasks, err := tx.AgentTasks(ctx, run.ID, run.Turn)
+	tasks, err := tx.AgentTasks(ctx, run.ID, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var kill []uuid.UUID
 	for _, t := range tasks {
 		if t.Status.Terminal() {
 			continue
 		}
 		before, err := tx.CancelTask(ctx, t.ID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if before != nil && before.PickedAt != nil {
 			kill = append(kill, t.ID)
 		}
 	}
 	run.Status, run.Error = "CANCELLED", "cancelled"
-	return kill, tx.SaveAgentRun(ctx, run)
+	var st agentState
+	var msgs []llm.Message
+	if json.Unmarshal(run.Spec, &st) == nil && json.Unmarshal(run.Messages, &msgs) == nil {
+		if run.Phase == db.AgentAct {
+			spans = toolSpans(wf, run, &st, lastCalls(msgs), tasks)
+		}
+		spans = append(spans, agentSpan(wf, run, &st, tasks))
+	}
+	return kill, spans, tx.SaveAgentRun(ctx, run)
 }
 
 // toolResult is what the model is told about one tool call. Tool output is

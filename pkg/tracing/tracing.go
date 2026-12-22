@@ -55,7 +55,7 @@ func Setup(ctx context.Context, service string) (func(context.Context) error, er
 		if err != nil {
 			return
 		}
-		tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exp), sdktrace.WithResource(res))
+		tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exp), sdktrace.WithResource(res), sdktrace.WithIDGenerator(idGenerator{}))
 		otel.SetTracerProvider(tp)
 		shutdown = tp.Shutdown
 	})

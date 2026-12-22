@@ -229,8 +229,15 @@ func (s *Server) reconcileNow(ctx context.Context, wfID uuid.UUID) {
 				return tx.TouchWorkflow(ctx, wf.ID)
 			}
 
-			// In the steps' order: the history shows them one after the other.
+			// In the steps' order, and items before their step: the history
+			// shows them one after the other, and a step that completed has no
+			// item left that runs.
 			for _, st := range states {
+				if f := fanOuts[st.Name]; f != nil {
+					if err := tx.SetItemStatuses(ctx, st.ID, f.plan.Set); err != nil {
+						return err
+					}
+				}
 				next, ok := plan.SetStep[st.Name]
 				if !ok {
 					continue

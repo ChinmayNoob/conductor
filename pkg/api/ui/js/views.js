@@ -7,6 +7,8 @@ import {
   shortID, ago, took, when, span, statusEl, lampOf, terminalTask, terminalWorkflow,
 } from "./core.js";
 import * as mimic from "./mimic.js";
+import * as register from "./register.js";
+import * as fork from "./fork.js";
 
 // --- building blocks ------------------------------------------------------------
 
@@ -424,13 +426,17 @@ export function workflows(_, query) {
 
 export function workflow([id]) {
   const head = h("div", { class: "faint" }, "Loading…");
+  const lineage = h("div", {});
   const banner = h("div", {});
   const board = h("div", { class: "mimic" });
   const stepPanel = h("div", {});
   const stepsTable = h("div", {});
   let selected = null;
   let picked = false; // by hand
-  let run = null;
+  let current = null; // the run as it is
+  let run = null; // the run as shown: as it is, or as it was at a moment
+  let entry = null; // the entry of the history that made that moment
+  let ending = null; // the finished run as its history tells it
   let stepTask = null; // the selected step's task, for its output
   let said = new Map(); // what each task wrote while we listened, latest last
   const live = h("span", { class: "live-sign" });
@@ -438,7 +444,12 @@ export function workflow([id]) {
     picked = true;
     select(name);
   });
-  board.append(map.el, h("div", { class: "mimic-foot" }, mimic.key(), live));
+  const tape = register.create(id, (then, e) => {
+    entry = then ? e : null;
+    board.classList.toggle("past", !!then);
+    draw(then || current);
+  });
+  board.append(h("div", { class: "mimic-map" }, map.el), tape.el, h("div", { class: "mimic-foot" }, mimic.key(), register.key(), live));
 
   const pickDefault = (steps) =>
     steps.find((st) => st.status === "FAILED" || st.status === "COMPENSATION_FAILED")?.name ||
@@ -458,9 +469,10 @@ export function workflow([id]) {
       h("span", { class: "plate" }, w.kind === "approval" ? "Waiting for approval" : "Waiting for signal"),
       h("div", {}, w.message || ""),
       w.deadline && h("div", { class: "faint" }, "Decides itself " + ago(w.deadline)),
-      w.waiting && w.kind === "approval" && h("div", { class: "actions-row" }, comment,
+      w.waiting && entry && h("div", { class: "faint" }, "It was still waiting then."),
+      w.waiting && !entry && w.kind === "approval" && h("div", { class: "actions-row" }, comment,
         button("Approve", decide("approve"), "primary"), button("Reject", decide("reject"), "danger")),
-      w.waiting && w.kind === "signal" && h("div", { class: "actions-row" }, data,
+      w.waiting && !entry && w.kind === "signal" && h("div", { class: "actions-row" }, data,
         button("Send signal", async () => {
           let payload = {};
           if (data.value.trim()) {
@@ -511,6 +523,12 @@ export function workflow([id]) {
   const drawOutput = () => {
     const st = run?.steps.find((x) => x.name === selected);
     if (!st) return;
+    // The history doesn't have what a step wrote bit by bit. It is shown from
+    // the moment the step had ended.
+    if (entry && !st.ended_at) {
+      consoles.clear();
+      return replace(outputEl);
+    }
     const running = lampOf(st.status).live;
     const speech = [];
     if (agentNow && agentNow.id === st.agent_run_id && agentNow.status === "RUNNING") {
@@ -552,8 +570,10 @@ export function workflow([id]) {
   const itemsEl = h("div", {});
   let itemsFor = null; // the step and state they were loaded for
   const loadItems = async (st) => {
-    const items = await get(`/workflows/${run.id}/steps/${encodeURIComponent(st.name)}/items`);
-    if (selected !== st.name) return;
+    const seq = entry?.seq;
+    const wanted = itemsFor;
+    const items = await get(`/workflows/${run.id}/steps/${encodeURIComponent(st.name)}/items` + (seq ? "?at=" + seq : ""));
+    if (itemsFor !== wanted) return;
     const about = (it) => `${it.index}: ${typeof it.value === "string" ? it.value : JSON.stringify(it.value)} · ${lampOf(it.status).label}` +
       (it.error ? "\n" + it.error : "");
     const failed = items.filter((it) => it.error && it.status !== "CANCELLED").slice(0, 5);
@@ -573,9 +593,11 @@ export function workflow([id]) {
   const drawStep = () => {
     const st = run.steps.find((x) => x.name === selected);
     if (!st) return replace(stepPanel);
-    if (JSON.stringify(st) === drawn) return;
-    drawn = JSON.stringify(st);
-    const agentState = st.agent_run_id && [st.name, st.status, JSON.stringify(st.agent)].join();
+    const state = [JSON.stringify(st), entry?.seq, terminalWorkflow(current.status)].join();
+    if (state === drawn) return;
+    drawn = state;
+    // An agent's conversation is only there as it is now.
+    const agentState = !entry && st.agent_run_id && [st.name, st.status, JSON.stringify(st.agent)].join();
     if (agentState && agentFor !== agentState) {
       if (!agentFor?.startsWith(st.name + ",")) replace(agentEl);
       agentFor = agentState;
@@ -584,7 +606,7 @@ export function workflow([id]) {
       agentFor = agentNow = null;
       replace(agentEl);
     }
-    const itemsNow = st.items && st.name + JSON.stringify(st.items);
+    const itemsNow = st.items && st.name + JSON.stringify(st.items) + (entry?.step === st.name ? entry.seq : "");
     if (itemsNow !== itemsFor) {
       if (!st.items || !itemsFor?.startsWith(st.name + "{")) replace(itemsEl);
       itemsFor = itemsNow;
@@ -594,24 +616,41 @@ export function workflow([id]) {
       ["Status", statusEl(st.status)],
       st.depends_on?.length && ["After", h("span", { class: "mono" }, st.depends_on.join(", "))],
       st.task_id && ["Task", h("a", { class: "mono", href: "#/tasks/" + st.task_id }, shortID(st.task_id))],
+      st.inherited_from && ["Result of", h("a", { class: "mono", href: "#/workflows/" + st.inherited_from }, "run " + shortID(st.inherited_from))],
+      st.started_at && ["Took", took(st.started_at, st.ended_at || run.updated_at) + (st.ended_at ? "" : " so far")],
+      entry && st.agent && ["Agent", `Turn ${st.agent.turn}, ${st.agent.phase === "act" ? "calling tools" : "thinking"}`],
       st.compensation_task_id && ["Undo task", h("span", {},
         h("a", { class: "mono", href: "#/tasks/" + st.compensation_task_id }, shortID(st.compensation_task_id)), " ",
         statusEl(st.compensation_task_status))],
     ].filter(Boolean);
     const outputs = Object.entries(st.outputs || {});
-    replace(stepPanel, panel("Step",
+    replace(stepPanel, panel(entry ? "Step, as it was" : "Step",
       h("div", { class: "step-panel" },
-        h("h3", {}, st.name),
+        h("div", { class: "step-head" }, h("h3", {}, st.name),
+          terminalWorkflow(current.status) && button("Fork from here", () => fork.open(current, st.name), "small")),
         st.error && h("div", { class: "banner red" }, h("span", { class: "lamp red" }),
           h("div", {}, h("span", { class: "title" }, "Why it failed"), h("span", { class: "mono" }, st.error))),
         h("dl", { class: "facts" }, facts.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))),
         waitPanel(st),
+        attempts(st),
         agentEl,
         itemsEl,
         outputs.length > 0 && h("div", { style: "margin-top:14px" }, h("span", { class: "plate" }, "Outputs"),
           h("div", { class: "outputs", style: "margin-top:8px" }, outputs.map(([k, v]) => h("code", {}, `${k}=${v.length > 600 ? v.slice(0, 600) + "…" : v}`)))),
         outputEl)));
     drawOutput();
+  };
+
+  // attempts lists a step's tries, once there was more to it than one that
+  // went well.
+  const attempts = (st) => {
+    const list = st.attempts || [];
+    if (list.length < 2 && !list.some((a) => a.error)) return null;
+    return h("div", { style: "margin-top:14px" }, h("span", { class: "plate" }, "Attempts"),
+      h("ol", { class: "attempts" }, list.map((a) => h("li", {},
+        h("span", { class: "mono" }, "#" + a.attempt), statusEl(a.status),
+        h("span", { class: "faint" }, [a.worker_id && "worker " + a.worker_id, a.ended_at && a.started_at && took(a.started_at, a.ended_at)].filter(Boolean).join(" · ")),
+        a.error && h("div", { class: "mono soft" }, a.error)))));
   };
 
   const select = async (name) => {
@@ -632,7 +671,7 @@ export function workflow([id]) {
     } catch { /* the step panel works without it */ }
   };
 
-  const drawBoard = () => map.update(run.steps, selected, (st) => wrote(st).pop()?.text || "");
+  const drawBoard = () => map.update(run.steps, selected, (st) => (entry ? "" : wrote(st).pop()?.text || ""));
 
   const diagnose = (w) => {
     const failed = w.steps.filter((st) => st.status === "FAILED");
@@ -660,23 +699,66 @@ export function workflow([id]) {
       h("div", {}, h("span", { class: "title" }, title), lines));
   };
 
-  // show draws a new state of the run. Until somebody picks a step, the
-  // panel goes along with the run.
+  // show takes in a new state of the run. While somebody looks at the past,
+  // the diagram stays there; only the page's head goes along.
   const show = (w) => {
-    run = w;
-    if (!picked) selected = pickDefault(w.steps);
-    if (!selected || !w.steps.some((st) => st.name === selected)) selected = pickDefault(w.steps);
+    current = w;
+    head.className = ""; // it has loaded
     replace(head, h("div", { class: "head" },
       h("div", {}, h("div", { class: "plate" }, "Workflow run · " + w.workflow + (w.version ? ` v${w.version}` : "")),
         h("h1", {}, statusEl(w.status), " ", h("span", { class: "mono" }, w.id)),
         w.llm_spend && h("div", { class: "faint", style: "margin-top:6px" },
           `Model spend: ${w.llm_spend.tokens} tokens` + (w.llm_spend.cost_usd ? ` · $${w.llm_spend.cost_usd.toFixed(4)}` : ""))),
       h("div", { class: "actions" },
+        terminalWorkflow(w.status) && button("Fork…", () => fork.open(w, selected)),
         !terminalWorkflow(w.status) && button("Cancel run", async () => {
           await api("POST", `/workflows/${w.id}/cancel`);
           toast("Cancelling: completed steps will be undone");
         }, "danger"))));
+    replace(lineage, kin(w));
     replace(banner, diagnose(w));
+    if (!entry) draw(w);
+    tape.read().then(() => { if (terminalWorkflow(w.status)) recall(); });
+  };
+
+  // kin links a fork with its original, both ways.
+  const kin = (w) => {
+    const link = (run) => h("a", { class: "mono", href: "#/workflows/" + run }, shortID(run));
+    const origin = w.forked_from;
+    const rows = [];
+    if (origin) rows.push(h("div", {}, h("span", { class: "plate" }, "Forked from"),
+      origin.deleted ? h("span", { class: "mono faint" }, shortID(origin.id) + ", since deleted") : link(origin.id),
+      h("span", { class: "soft" }, "at step ", h("span", { class: "mono" }, origin.step))));
+    if (w.forks?.length) rows.push(h("div", {}, h("span", { class: "plate" }, w.forks.length === 1 ? "Fork" : "Forks"),
+      w.forks.map((f) => h("span", { class: "fork" }, link(f.id), h("span", { class: "soft" }, "at ", h("span", { class: "mono" }, f.step)), statusEl(f.status)))));
+    return rows.length > 0 && h("div", { class: "lineage" }, rows);
+  };
+
+  // recall adds to a finished run what only its history has: the attempts and
+  // the times of its steps.
+  const recall = async () => {
+    if (ending) return;
+    try {
+      ending = await tape.last();
+    } catch { return; /* it has no history */ }
+    if (!entry) draw(current);
+  };
+  const recalled = (w) => {
+    if (w !== current || !ending) return w;
+    const told = new Map(ending.steps.map((st) => [st.name, st]));
+    return { ...w, steps: w.steps.map((st) => {
+      const { attempts, started_at, ended_at } = told.get(st.name) || {};
+      return { ...st, attempts, started_at, ended_at };
+    }) };
+  };
+
+  // draw shows the run, as it is or was. Until somebody picks a step, the
+  // panel goes along with the run, and on the tape with what is happening.
+  const draw = (state) => {
+    const w = recalled(state);
+    run = w;
+    if (!picked) selected = entry?.step || pickDefault(w.steps);
+    if (!selected || !w.steps.some((st) => st.name === selected)) selected = pickDefault(w.steps);
     select(selected);
     replace(stepsTable, table([
       { label: "Step", cell: (st) => h("span", { class: "mono" }, st.name) },
@@ -696,8 +778,8 @@ export function workflow([id]) {
     if (o.step === selected) drawOutput();
   };
 
-  const el = h("div", {}, head, banner, board, h("div", { class: "grid cols-2", style: "margin-top:16px" }, stepPanel, panel("All steps", stepsTable)));
-  const stop = followEvents(`/workflows/${id}/events`, {
+  const el = h("div", {}, head, lineage, banner, board, h("div", { class: "grid cols-2", style: "margin-top:16px" }, stepPanel, panel("All steps", stepsTable)));
+  const unfollow = followEvents(`/workflows/${id}/events`, {
     onOpen: () => { said = new Map(); }, // running tasks are told from their start
     onEvent: (name, data) => {
       if (name === "output") hear(data);
@@ -710,8 +792,8 @@ export function workflow([id]) {
     onState: (up) => replace(live, h("span", { class: "lamp " + (up ? "green live" : "amber") }), up ? "LIVE" : "RECONNECTING"),
     fallback: async () => show(await get("/workflows/" + id)),
   });
-  get("/workflows/" + id).then((w) => run || show(w)).catch((err) => replace(head, errorNote(err)));
-  return { el, stop };
+  get("/workflows/" + id).then((w) => current || show(w)).catch((err) => replace(head, errorNote(err)));
+  return { el, stop: () => { unfollow(); tape.stop(); } };
 }
 
 // --- workers, schedules, dead letter ------------------------------------------------------

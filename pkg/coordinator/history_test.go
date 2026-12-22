@@ -48,6 +48,15 @@ func historyDiff(t testing.TB, s *Server, id uuid.UUID) string {
 	if run == nil {
 		return "it has none"
 	}
+	for i, e := range entries {
+		if e.Event != "step.completed" {
+			continue
+		}
+		counts := history.Replay(entries[:i+1]).Steps[e.Step].ItemCounts()
+		if counts["PENDING"]+counts["RUNNING"] > 0 {
+			return fmt.Sprintf("at #%d step %s is completed with items %v", e.Seq, e.Step, counts)
+		}
+	}
 	wf, err := s.db.GetWorkflow(ctx, id)
 	check(t, err)
 	states, err := s.db.GetStepStates(ctx, id)

@@ -21,13 +21,7 @@ import (
 func (s *Server) scheduleLoop(ctx context.Context) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		case <-s.wakeSched:
-		}
+	for rouse(ctx, timer.C, s.wakeSched) {
 		drain(s.wakeSched)
 		pause := 10 * time.Millisecond
 		if err := s.fireDueSchedules(ctx); err != nil {

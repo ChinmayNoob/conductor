@@ -153,7 +153,9 @@ func scanTask(row scanner) (*Task, error) {
 // namespace, it returns the existing task and created=false.
 func (db *DB) CreateTask(ctx context.Context, n NewTask) (task *Task, created bool, err error) {
 	// Without a time it is due now by Postgres' clock, which also decides when
-	// a task may run: by any other clock it could have to wait first.
+	// a task may run: by any other clock it could have to wait first. NOW()
+	// would be the same for all tasks of a transaction, and they are meant to
+	// run in the order they were created.
 	var scheduledAt, idemKey any
 	if !n.ScheduledAt.IsZero() {
 		// scheduled_at has no time zone; store UTC to match the session.
@@ -167,7 +169,7 @@ func (db *DB) CreateTask(ctx context.Context, n NewTask) (task *Task, created bo
 		`INSERT INTO tasks (namespace, queue, type, data, spec, env, requirements, status, priority,
 		                    max_retries, retry_delay_seconds, timeout_seconds, scheduled_at,
 		                    idempotency_key, workflow_id, trace_parent, agent_run_id, agent_turn, agent_role, tool_call_id)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, 'QUEUED', $8, $9, $10, $11, COALESCE($12, NOW()), $13, $14, NULLIF($15, ''),
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, 'QUEUED', $8, $9, $10, $11, COALESCE($12, clock_timestamp()), $13, $14, NULLIF($15, ''),
 		         $16, NULLIF($17, 0), NULLIF($18, ''), NULLIF($19, ''))
 		 ON CONFLICT (namespace, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
 		 RETURNING `+taskColumns,
@@ -824,7 +826,8 @@ func (db *DB) ListOverdueTasks(ctx context.Context, grace time.Duration) ([]Task
 	return db.listAttempts(ctx, "overdue",
 		`SELECT id, attempt FROM tasks
 		 WHERE status = 'STARTED'
-		   AND started_at + make_interval(secs => timeout_seconds + $1::float8) < NOW()`, grace.Seconds())
+		   AND started_at + make_interval(secs => timeout_seconds + $1::float8) < NOW()
+		 ORDER BY id`, grace.Seconds())
 }
 
 func (db *DB) listAttempts(ctx context.Context, what, query string, args ...any) ([]TaskAttempt, error) {
@@ -921,7 +924,8 @@ func (db *DB) Now(ctx context.Context) (time.Time, error) {
 func (db *DB) ListUnstartedTasks(ctx context.Context, age time.Duration) ([]TaskAttempt, error) {
 	return db.listAttempts(ctx, "unstarted",
 		`SELECT id, attempt FROM tasks
-		 WHERE status = 'QUEUED' AND picked_at < NOW() - make_interval(secs => $1)`, age.Seconds())
+		 WHERE status = 'QUEUED' AND picked_at < NOW() - make_interval(secs => $1)
+		 ORDER BY id`, age.Seconds())
 }
 
 // prefixColumns qualifies each column in a comma-separated list with table.

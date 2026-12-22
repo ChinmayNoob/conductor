@@ -68,6 +68,13 @@ func OpenConnector(ctx context.Context, connector driver.Connector) (*DB, error)
 	}
 }
 
+// UnlimitConns lets the pool open as many connections as it is asked for. Once
+// a limited pool is used up, database/sql hands the next free connection to a
+// waiter picked at random, which the simulation in test/sim cannot repeat.
+func (d *DB) UnlimitConns() {
+	d.conn.SetMaxOpenConns(0)
+}
+
 // withIdleLimit makes Postgres end transactions whose client went silent. A
 // leader whose host vanished mid-transaction would otherwise keep its share
 // lock on the leader row, and no other could be elected (see BumpEpoch).

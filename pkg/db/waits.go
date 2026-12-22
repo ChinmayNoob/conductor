@@ -122,7 +122,7 @@ func (db *DB) ListWaitingInRun(ctx context.Context, workflowID uuid.UUID) ([]*Wa
 func (db *DB) ExpiredWaits(ctx context.Context, limit int) ([]*WaitingStep, error) {
 	return db.listWaiting(ctx,
 		`WHERE s.wait_kind IS NOT NULL AND s.decision IS NULL AND s.wait_deadline <= NOW()
-		   AND s.status = 'RUNNING' ORDER BY s.wait_deadline LIMIT $1`, limit)
+		   AND s.status = 'RUNNING' ORDER BY s.wait_deadline, s.id LIMIT $1`, limit)
 }
 
 func (db *DB) listWaiting(ctx context.Context, where string, args ...any) ([]*WaitingStep, error) {

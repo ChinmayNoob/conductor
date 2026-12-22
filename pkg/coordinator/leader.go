@@ -362,6 +362,18 @@ func (s *Server) listen(ctx context.Context) {
 	}
 }
 
+// rouse waits for a tick or a wake-up (either may be nil) and reports whether
+// ctx goes on. All may be ready at once, and then select picks any of them:
+// a leader that has lost its lock must not start another round because of it.
+func rouse(ctx context.Context, tick <-chan time.Time, wake <-chan struct{}) bool {
+	select {
+	case <-ctx.Done():
+	case <-tick:
+	case <-wake:
+	}
+	return ctx.Err() == nil
+}
+
 // sleep waits for d or until ctx ends, reporting whether it slept fully.
 func sleep(ctx context.Context, d time.Duration) bool {
 	select {

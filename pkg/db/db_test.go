@@ -1038,8 +1038,14 @@ func TestSlotDemand(t *testing.T) {
 // A task without a time is due by the clock that decides what is due.
 func TestDueNowIsPostgresNow(t *testing.T) {
 	db := testDB(t)
-	task := create(t, db, "now")
-	if !task.ScheduledAt.Equal(task.CreatedAt) {
-		t.Fatalf("scheduled at %v, but created at %v", task.ScheduledAt, task.CreatedAt)
+	if err := db.WithTx(context.Background(), func(tx *DB) error {
+		first, second := create(t, tx, "first"), create(t, tx, "second")
+		if first.ScheduledAt.Before(first.CreatedAt) || !second.ScheduledAt.After(first.ScheduledAt) {
+			t.Errorf("created at %v, due at %v and %v: want the order they were created in",
+				first.CreatedAt, first.ScheduledAt, second.ScheduledAt)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

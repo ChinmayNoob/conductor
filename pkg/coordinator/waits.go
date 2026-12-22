@@ -138,12 +138,7 @@ func (s *Server) SignalWorkflow(ctx context.Context, req *grpcapi.SignalRequest)
 func (s *Server) waitTimeoutLoop(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
+	for rouse(ctx, ticker.C, nil) {
 		expired, err := s.db.ExpiredWaits(ctx, 100)
 		if err != nil {
 			if ctx.Err() == nil {

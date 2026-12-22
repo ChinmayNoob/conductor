@@ -27,12 +27,7 @@ func (s *Server) retentionLoop(ctx context.Context) {
 	}
 	ticker := time.NewTicker(pruneInterval)
 	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
+	for rouse(ctx, ticker.C, nil) {
 		s.prune(ctx, "workflows", pruneWorkflows, (*db.DB).DeleteOldWorkflows)
 		s.prune(ctx, "tasks", pruneTasks, (*db.DB).DeleteOldTasks)
 	}

@@ -31,11 +31,8 @@ func (s *Server) webhookLoop(ctx context.Context) {
 		drain(s.wakeHooks)
 		for s.startDeliveries(ctx) == webhookBatch {
 		}
-		select {
-		case <-ctx.Done():
+		if !rouse(ctx, poll.C, s.wakeHooks) {
 			return
-		case <-poll.C:
-		case <-s.wakeHooks:
 		}
 		if time.Since(lastPrune) >= time.Minute {
 			lastPrune = time.Now()

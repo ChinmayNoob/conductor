@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -227,7 +228,8 @@ func (s *Server) reconcileNow(ctx context.Context, wfID uuid.UUID) {
 				return tx.TouchWorkflow(ctx, wf.ID)
 			}
 
-			for name, st := range plan.SetStep {
+			for _, name := range slices.Sorted(maps.Keys(plan.SetStep)) {
+				st := plan.SetStep[name]
 				if err := tx.UpdateStepStatus(ctx, byName[name].ID, db.StepStatus(st)); err != nil {
 					return err
 				}
@@ -517,35 +519,34 @@ func (s *Server) createStepTask(ctx context.Context, tx *db.DB, wf *db.Workflow,
 func (s *Server) workflowSweepLoop(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			ids, err := s.db.ListActiveWorkflowIDs(ctx, 500)
-			if err != nil {
+	for rouse(ctx, ticker.C, nil) {
+		ids, err := s.db.ListActiveWorkflowIDs(ctx, 500)
+		if err != nil {
+			if ctx.Err() == nil {
 				s.log.Error("Failed to list active workflows", "error", err)
-				continue
 			}
-			for _, id := range ids {
-				if ctx.Err() != nil {
-					return
-				}
-				s.reconcile(ctx, id)
+			continue
+		}
+		for _, id := range ids {
+			if ctx.Err() != nil {
+				return
 			}
-			// Agent runs too: one may have missed a task's completion
-			// across a failover. Advancing is idempotent.
-			runs, err := s.db.RunningAgentRuns(ctx, 500)
-			if err != nil {
+			s.reconcile(ctx, id)
+		}
+		// Agent runs too: one may have missed a task's completion
+		// across a failover. Advancing is idempotent.
+		runs, err := s.db.RunningAgentRuns(ctx, 500)
+		if err != nil {
+			if ctx.Err() == nil {
 				s.log.Error("Failed to list agent runs", "error", err)
-				continue
 			}
-			for _, id := range runs {
-				if ctx.Err() != nil {
-					return
-				}
-				s.advanceAgent(ctx, id)
+			continue
+		}
+		for _, id := range runs {
+			if ctx.Err() != nil {
+				return
 			}
+			s.advanceAgent(ctx, id)
 		}
 	}
 }

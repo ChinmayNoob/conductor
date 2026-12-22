@@ -195,14 +195,9 @@ func (s *Server) recoveryLoop(ctx context.Context) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			s.recoverLostTasks(ctx)
-			s.requeueUnstarted(ctx)
-		}
+	for rouse(ctx, ticker.C, nil) {
+		s.recoverLostTasks(ctx)
+		s.requeueUnstarted(ctx)
 	}
 }
 
@@ -332,13 +327,7 @@ func (s *Server) dispatchLoop(ctx context.Context) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		case <-s.wake:
-		}
+	for rouse(ctx, timer.C, s.wake) {
 		drain(s.wake)
 		began := time.Now()
 		s.dispatchTasks(ctx)

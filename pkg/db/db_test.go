@@ -534,9 +534,11 @@ func TestOverdueAndStaleTasks(t *testing.T) {
 	lost := create(t, db, "lost dispatch")
 	pick(t, db)
 	exec(t, db, `UPDATE tasks SET picked_at = NOW() - INTERVAL '10 minutes' WHERE id = $1`, lost.ID)
-	if n := must[int64](t)(db.ResetStaleTasks(ctx, 5*time.Minute)); n != 1 {
-		t.Fatalf("ResetStaleTasks reset %d tasks, want 1", n)
+	unstarted := must[[]TaskAttempt](t)(db.ListUnstartedTasks(ctx, 5*time.Minute))
+	if len(unstarted) != 1 || unstarted[0].ID != lost.ID {
+		t.Fatalf("unstarted = %v, want [%s]", unstarted, lost.ID)
 	}
+	must[TaskResult](t)(db.RequeueTask(ctx, lost.ID, unstarted[0].Attempt))
 	if got := pick(t, db); got == nil || got.ID != lost.ID {
 		t.Fatal("stale task was not requeued")
 	}

@@ -1,6 +1,6 @@
 # Conductor Engineering Log
 
-This log explains how Conductor is being built, phase by phase: what changed, why, and how each change was verified. The roadmap lives in [plan.md](plan.md); this file is the story behind it.
+This log explains how Conductor is being built, phase by phase: what changed, why, and how each change was verified.
 
 ```mermaid
 timeline
@@ -1123,4 +1123,4 @@ Not built: Job-based tasks, NetworkPolicy egress rules (workers' http tasks may 
 
 ## What's next
 
-Phase 7, the open-source launch: a new name, releases with published images, a documentation site and the community work, once the launch gate in [plan.md](plan.md) is met.
+Phase 7, the open-source launch: a new name, releases with published images, a documentation site and the community work.

@@ -40,6 +40,8 @@ type StepState struct {
 	CompensationStatus string
 	// Error is the step task's error message, if it failed.
 	Error string
+	// Cancelling is set once the step's running task was asked to stop.
+	Cancelling bool
 }
 
 // RunState is the current state of a workflow run.
@@ -82,7 +84,8 @@ func (p *Plan) Empty() bool {
 //   - While RUNNING, every PENDING step whose dependencies all COMPLETED
 //     starts. Independent steps therefore run in parallel.
 //   - When a step fails or is cancelled, or cancellation is requested, the
-//     run switches to COMPENSATING: running steps are cancelled, pending ones
+//     run switches to COMPENSATING: running steps are asked to stop, and the
+//     run waits until they have (one may finish first), pending ones
 //     are skipped, and completed steps are compensated in reverse dependency
 //     order. A step is compensated only after every step that depends on it
 //     has been compensated (or never ran).
@@ -166,7 +169,9 @@ func Reconcile(d *Definition, r RunState) Plan {
 		for _, def := range d.Steps {
 			switch steps[def.Name].Status {
 			case StepRunning:
-				p.Cancel = append(p.Cancel, def.Name)
+				if !steps[def.Name].Cancelling {
+					p.Cancel = append(p.Cancel, def.Name)
+				}
 				running = true
 			case StepPending:
 				set(def.Name, StepSkipped)

@@ -13,7 +13,7 @@ type sim struct {
 	t      *testing.T
 	d      *Definition
 	run    RunState
-	result map[string]string // step -> task result (COMPLETED/FAILED/hang)
+	result map[string]string // step -> task result (COMPLETED/FAILED/hang/late: completes once cancelled)
 	comp   map[string]string // step -> compensation result (default COMPLETED)
 	events []string          // "round:verb:step"
 	round  int
@@ -53,7 +53,12 @@ func (s *sim) reconcile() {
 		for _, name := range p.Cancel {
 			if s.run.Steps[name].TaskStatus == "STARTED" {
 				s.events = append(s.events, fmt.Sprintf("%d:cancel:%s", s.round, name))
-				s.update(name, func(x *StepState) { x.TaskStatus = taskCancelled })
+				s.update(name, func(x *StepState) {
+					x.Cancelling = true
+					if s.result[name] != "late" {
+						x.TaskStatus = taskCancelled
+					}
+				})
 			}
 		}
 		for _, name := range p.Compensate {
@@ -70,9 +75,8 @@ func (s *sim) reconcile() {
 func (s *sim) tick() {
 	s.round++
 	for name, st := range s.run.Steps {
-		if st.TaskStatus == "STARTED" && s.result[name] != "hang" {
-			r := s.result[name]
-			if r == "" {
+		if r := s.result[name]; st.TaskStatus == "STARTED" && r != "hang" && (r != "late" || st.Cancelling) {
+			if r == "" || r == "late" {
 				r = taskCompleted
 			}
 			s.update(name, func(x *StepState) { x.TaskStatus = r; x.Error = "exit 1" })
@@ -183,6 +187,23 @@ func TestFailureCancelsRunningSiblings(t *testing.T) {
 		if got := s.statusOf(name); got != st {
 			t.Errorf("step %s = %s, want %s", name, got, st)
 		}
+	}
+	if s.run.Status != StatusFailed {
+		t.Fatalf("status %s, want FAILED", s.run.Status)
+	}
+}
+
+// A step that was asked to stop may finish first. The run waits to find out,
+// without asking again, and compensates the step if it did.
+func TestStepThatFinishesWhileCancellingIsCompensated(t *testing.T) {
+	s := newSim(t, diamond, map[string]string{"b": "late", "c": taskFailed})
+	s.runToEnd()
+
+	if s.roundOf("cancel", "b") < 0 || s.statusOf("b") != StepCompensated || s.statusOf("a") != StepCompensated {
+		t.Fatalf("want b cancelled, then compensated along with a: %v", s.events)
+	}
+	if b, a := s.roundOf("compensate", "b"), s.roundOf("compensate", "a"); b >= a {
+		t.Fatalf("compensate rounds b=%d a=%d; want b before a", b, a)
 	}
 	if s.run.Status != StatusFailed {
 		t.Fatalf("status %s, want FAILED", s.run.Status)

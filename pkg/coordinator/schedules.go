@@ -45,7 +45,8 @@ func (s *Server) scheduleLoop(ctx context.Context) {
 
 // fireDueSchedules starts the task or workflow of every due schedule and
 // moves it to its next run, all in one transaction: a run is never fired
-// without its schedule advancing, or vice versa.
+// without its schedule advancing, or vice versa. A run that Postgres refuses
+// is undone and recorded as that schedule's error; the others still fire.
 func (s *Server) fireDueSchedules(ctx context.Context) {
 	var started []uuid.UUID // workflow runs to reconcile after commit
 	fired := 0
@@ -73,8 +74,17 @@ func (s *Server) fireDueSchedules(ctx context.Context) {
 			var runID *uuid.UUID
 			var runErr string
 			if d.Fire {
-				id, isWorkflow, err := s.fireSchedule(ctx, tx, sch, d.FireAt)
+				var id uuid.UUID
+				var isWorkflow bool
+				err := tx.Savepoint(ctx, func() error {
+					var err error
+					id, isWorkflow, err = s.fireSchedule(ctx, tx, sch, d.FireAt)
+					return err
+				})
 				if err != nil {
+					if db.IsTransient(err) {
+						return err // nothing was wrong with the schedule: try them all again
+					}
 					runErr = err.Error()
 					log.Warn("Schedule failed to start its run", "error", err)
 				} else {

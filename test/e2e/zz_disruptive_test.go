@@ -95,6 +95,59 @@ func TestLeaderFailover(t *testing.T) {
 	}
 }
 
+// When the leader's host vanishes, its connections don't close: Postgres must
+// not keep the leader lock for it until TCP gives up.
+func TestVanishedLeaderIsReplaced(t *testing.T) {
+	needCompose(t, "it disconnects a coordinator's Docker network")
+	c := newClient(t)
+	epoch, victim := leader(t, c)
+	task := submit(t, c, client.TaskRequest{Command: "sleep 5; echo survived"})
+	time.Sleep(time.Second)
+
+	network := networkOf(t, victim)
+	docker(t, "network", "disconnect", network, victim)
+	vanished := time.Now()
+	t.Cleanup(func() {
+		// Compose's DNS name for the service is lost with the network.
+		docker(t, "network", "connect", "--alias", "coordinator", network, victim)
+		docker(t, "restart", "-t", "1", victim) // detects its new IP
+		time.Sleep(3 * time.Second)
+	})
+
+	for {
+		if time.Since(vanished) > 40*time.Second {
+			t.Fatalf("no new leader 40s after the old one vanished (epoch still %d)", epoch)
+		}
+		time.Sleep(200 * time.Millisecond)
+		if cl, err := c.Cluster(ctxTimeout(t, 5*time.Second)); err == nil && cl.Leader != nil && cl.Leader.Epoch > epoch {
+			break
+		}
+	}
+	t.Logf("new leader elected %v after the old one vanished", time.Since(vanished).Round(100*time.Millisecond))
+	if task = waitTask(t, c, task.ID, time.Minute); task.Status != "COMPLETED" || task.Attempt != 1 {
+		t.Fatalf("task %s at attempt %d, want its first attempt completed", task.Status, task.Attempt)
+	}
+}
+
+// A worker that restarts in place keeps its identity but not its tasks.
+func TestRestartedWorkersTaskIsRetriedSoon(t *testing.T) {
+	needCompose(t, "it restarts a worker's container")
+	c := newClient(t)
+	marker := uniqueName("restart")
+	task := submit(t, c, client.TaskRequest{
+		Command:           `[ "$CONDUCTOR_ATTEMPT" = 2 ] || sleep 300; echo "` + marker + `"`,
+		RetryDelaySeconds: 1, TimeoutSeconds: 600,
+	})
+	container := workerRunning(t, marker)
+	docker(t, "kill", container)
+	docker(t, "start", container)
+
+	task = waitTask(t, c, task.ID, time.Minute)
+	if task.Status != "COMPLETED" || task.Attempt != 2 {
+		t.Fatalf("task %s at attempt %d, want COMPLETED by attempt 2", task.Status, task.Attempt)
+	}
+}
+
 func TestPartitionedWorkerIsFenced(t *testing.T) {
 	needCompose(t, "it disconnects a worker's Docker network")
 	c := newClient(t)

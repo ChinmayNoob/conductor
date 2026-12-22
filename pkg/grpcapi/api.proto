@@ -75,6 +75,7 @@ message ClientTaskResponse {
 message CancelTaskRequest {
   string task_id = 1;
   string namespace = 2;          // required on the coordinator, ignored by workers
+  int32 attempt = 3;             // on a worker: cancel only this attempt (0 = any)
 }
 
 message CancelTaskResponse {
@@ -93,6 +94,17 @@ message HeartbeatRequest {
   // Label keys a task must require (with this worker's values) to run here,
   // so a dedicated pool, e.g. of GPU workers, takes only tasks meant for it.
   repeated string exclusive_labels = 7;
+  // Every task attempt this worker is running or still reporting the result
+  // of. The leader compares it with what it dispatched here: it recovers
+  // tasks the worker no longer has (it restarted), takes over ones it didn't
+  // know about (it was just elected), and stops ones that no longer count.
+  repeated HeldTask tasks = 8;
+  bool lists_tasks = 9;          // false from workers that don't send tasks
+}
+
+message HeldTask {
+  string task_id = 1;
+  int32 attempt = 2;
 }
 
 message HeartbeatResponse {

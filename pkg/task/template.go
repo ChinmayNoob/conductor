@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -114,6 +115,9 @@ func (t *Template) Validate() error {
 	}
 	if (t.MaxRetries != nil && *t.MaxRetries < 0) || t.RetryDelaySeconds < 0 || t.TimeoutSeconds < 0 {
 		add("max_retries, retry_delay_seconds and timeout_seconds must not be negative")
+	}
+	if (t.MaxRetries != nil && *t.MaxRetries > math.MaxInt32) || t.RetryDelaySeconds > math.MaxInt32 || t.TimeoutSeconds > math.MaxInt32 {
+		add("max_retries, retry_delay_seconds and timeout_seconds must be at most %d", math.MaxInt32)
 	}
 	for k := range t.Env {
 		if !envKeyRe.MatchString(k) {

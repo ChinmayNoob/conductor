@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ChinmayNoob/conductor/pkg/text"
 )
 
 // exprRe matches ${{ ... }} expressions.
@@ -352,10 +354,7 @@ func K8sSummary(k *K8sSpec) string {
 
 // LLMSummary is a one-line description of an llm task, for lists.
 func LLMSummary(l *LLMSpec) string {
-	p := strings.Join(strings.Fields(l.Prompt), " ")
-	if len(p) > 80 {
-		p = p[:80] + "…"
-	}
+	p := text.Truncate(strings.Join(strings.Fields(l.Prompt), " "), 80, "…")
 	model := l.Model
 	if model == "" {
 		model = "default model"

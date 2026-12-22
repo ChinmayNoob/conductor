@@ -39,12 +39,23 @@ func (s *Server) SubmitWorkflow(ctx context.Context, req *grpcapi.WorkflowReques
 	return &grpcapi.WorkflowResponse{WorkflowId: wfID.String(), Created: created}, nil
 }
 
+// internalError tells RPC callers only its message, but keeps the cause for
+// callers inside the coordinator.
+type internalError struct {
+	msg   string
+	cause error
+}
+
+func (e internalError) Error() string              { return e.msg }
+func (e internalError) Unwrap() error              { return e.cause }
+func (e internalError) GRPCStatus() *status.Status { return status.New(codes.Internal, e.msg) }
+
 // startWorkflow creates a run with its steps; the caller reconciles it to
 // start the first steps. q may be a transaction.
 func (s *Server) startWorkflow(ctx context.Context, q *db.DB, ns, name string, version int, input json.RawMessage, idemKey string) (uuid.UUID, bool, error) {
 	stored, err := q.GetDefinition(ctx, ns, name, version)
 	if err != nil {
-		return uuid.Nil, false, status.Error(codes.Internal, "failed to load workflow definition")
+		return uuid.Nil, false, internalError{"failed to load workflow definition", err}
 	}
 	if stored == nil {
 		if version > 0 {
@@ -84,7 +95,7 @@ func (s *Server) startWorkflow(ctx context.Context, q *db.DB, ns, name string, v
 	})
 	if err != nil {
 		s.log.Error("Failed to create workflow", "name", name, "error", err)
-		return uuid.Nil, false, status.Error(codes.Internal, "failed to create workflow")
+		return uuid.Nil, false, internalError{"failed to create workflow", err}
 	}
 	if created {
 		s.log.Info("Workflow started", "workflow_id", wf.ID, "name", name, "version", stored.Version, "steps", len(names))
@@ -130,14 +141,18 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 	var finished db.WorkflowStatus // set when this pass ends the run
 	compensations := 0
 	namespace := ""
+	// Steps whose task Postgres refused to store. The refusal undid the whole
+	// transaction, so it is run again with these steps failed.
+	refused := make(map[string]error)
 
-	err := s.fenced(ctx, func(tx *db.DB) error {
+	advance := func(tx *db.DB) error {
+		// A transaction that is run again starts over.
+		toKill, createdTasks, finished, compensations = nil, false, "", 0
 		wf, err := tx.LockWorkflow(ctx, wfID)
 		if err != nil || wf == nil || wf.Status.Terminal() {
 			return err
 		}
 		namespace = wf.Namespace
-		finished, compensations = "", 0 // a retried transaction starts over
 		if wf.Definition == nil {
 			log.Warn("Workflow predates workflow definitions and cannot continue")
 			return tx.UpdateWorkflowStatus(ctx, wf.ID, db.WorkflowFailed, "created by an older version without a definition")
@@ -167,6 +182,7 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 					TaskStatus:         st.TaskStatus,
 					CompensationStatus: st.CompensationStatus,
 					Error:              st.TaskError,
+					Cancelling:         st.CancelRequested,
 				}
 				outputs[st.Name] = st.Outputs
 			}
@@ -180,6 +196,13 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 			}
 			plan := workflow.Reconcile(def, run)
 			if plan.Empty() {
+				// Steps asked to stop: (re)send the kill on every pass until
+				// their worker answers, in case an earlier one got lost.
+				for _, st := range states {
+					if st.CancelRequested && st.Status == workflow.StepRunning && st.TaskID != nil {
+						toKill = append(toKill, *st.TaskID)
+					}
+				}
 				return tx.TouchWorkflow(ctx, wf.ID)
 			}
 
@@ -213,9 +236,12 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 			for _, name := range plan.Start {
 				step := byName[name]
 				spec, err := def.StepTask(name, exprCtx)
+				if err == nil {
+					err = refused[name]
+				}
 				if err != nil {
-					// The step can't even be built (e.g. a missing output), so
-					// it fails without running.
+					// The step can't even be built (e.g. a missing output) or
+					// stored, so it fails without running.
 					log.Warn("Cannot start step", "step", name, "error", err)
 					if err := tx.UpdateStepStatus(ctx, step.ID, workflow.StepFailed); err != nil {
 						return err
@@ -228,7 +254,7 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 				}
 				if spec.Agent != nil {
 					if err := s.startAgent(ctx, tx, wf, step, spec); err != nil {
-						return err
+						return stepError{name, err}
 					}
 					createdTasks = true
 					log.Info("Workflow step started an agent", "step", name)
@@ -260,7 +286,7 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 				}
 				t, err := s.createStepTask(ctx, tx, wf, spec)
 				if err != nil {
-					return err
+					return stepError{name, err}
 				}
 				if err := tx.StartStep(ctx, step.ID, t.ID); err != nil {
 					return err
@@ -272,6 +298,9 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 			for _, name := range plan.Compensate {
 				step := byName[name]
 				spec, err := def.CompensationTask(name, exprCtx)
+				if err == nil {
+					err = refused[name]
+				}
 				if err != nil || spec == nil {
 					log.Error("Cannot compensate step", "step", name, "error", err)
 					if err := tx.UpdateStepStatus(ctx, step.ID, workflow.StepCompensationFailed); err != nil {
@@ -281,7 +310,7 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 				}
 				t, err := s.createStepTask(ctx, tx, wf, spec)
 				if err != nil {
-					return err
+					return stepError{name, err}
 				}
 				if err := tx.StartCompensation(ctx, step.ID, t.ID); err != nil {
 					return err
@@ -311,7 +340,7 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 				if step.TaskID == nil {
 					continue
 				}
-				before, err := tx.CancelTask(ctx, *step.TaskID)
+				before, err := tx.RequestTaskCancel(ctx, *step.TaskID)
 				if err != nil {
 					return err
 				}
@@ -320,17 +349,32 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 					// result.
 					continue
 				}
+				if before.PickedAt != nil {
+					continue // a worker has it: wait until it stops, or finishes
+				}
 				if err := tx.UpdateStepStatus(ctx, step.ID, workflow.StepCancelled); err != nil {
 					return err
-				}
-				if before.PickedAt != nil {
-					toKill = append(toKill, *step.TaskID)
 				}
 				log.Info("Workflow step cancelled", "step", name)
 			}
 		}
 		return fmt.Errorf("workflow did not settle after 50 passes")
-	})
+	}
+
+	var err error
+	for deadlocks := 0; ; {
+		err = s.fenced(ctx, advance)
+		var step stepError
+		if errors.As(err, &step) && db.IsRefused(err) && refused[step.name] == nil {
+			refused[step.name] = step.err
+			continue
+		}
+		if db.IsDeadlock(err) && deadlocks < 3 {
+			deadlocks++
+			continue
+		}
+		break
+	}
 	if err != nil {
 		if !errors.Is(err, errNotLeader) && ctx.Err() == nil {
 			log.Error("Failed to advance workflow", "error", err)
@@ -349,6 +393,15 @@ func (s *Server) reconcile(ctx context.Context, wfID uuid.UUID) {
 		s.wakeDispatcher()
 	}
 }
+
+// stepError is a failure to store one step's task.
+type stepError struct {
+	name string
+	err  error
+}
+
+func (e stepError) Error() string { return fmt.Sprintf("step %s: %v", e.name, e.err) }
+func (e stepError) Unwrap() error { return e.err }
 
 // createStepTask inserts the task for a step or compensation.
 func (s *Server) createStepTask(ctx context.Context, tx *db.DB, wf *db.Workflow, spec *workflow.TaskSpec) (*db.Task, error) {

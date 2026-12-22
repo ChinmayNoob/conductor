@@ -18,6 +18,7 @@ import (
 	"github.com/ChinmayNoob/conductor/pkg/grpcapi"
 	"github.com/ChinmayNoob/conductor/pkg/llm"
 	"github.com/ChinmayNoob/conductor/pkg/metrics"
+	"github.com/ChinmayNoob/conductor/pkg/text"
 	"github.com/ChinmayNoob/conductor/pkg/tracing"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/attribute"
@@ -32,9 +33,9 @@ var (
 
 const (
 	heartbeatInterval = 10 * time.Second
-	// How long a worker keeps trying to report a result, e.g. while a new
-	// coordinator is being elected.
-	reportTimeout = 30 * time.Second
+	// How long a worker keeps trying to report a result while no coordinator
+	// can take it. Giving up means running the task again.
+	reportTimeout = time.Hour
 )
 
 // Label keys a worker sets automatically to advertise the task types it can
@@ -68,9 +69,12 @@ type Server struct {
 	tasksCtx  context.Context
 	killTasks context.CancelCauseFunc
 
-	mu       sync.Mutex
-	running  map[string]*runningTask
-	draining bool
+	mu      sync.Mutex
+	running map[string]*runningTask
+	// reporting holds finished attempts whose result the coordinator hasn't
+	// acknowledged yet. They take no slot, but aren't lost.
+	reporting map[heldTask]bool
+	draining  bool
 	// lastHeartbeat is when a coordinator last acknowledged a heartbeat.
 	lastHeartbeat time.Time
 	wg            sync.WaitGroup
@@ -118,6 +122,7 @@ func NewServer(opts Options) *Server {
 		tasksCtx:    ctx,
 		killTasks:   kill,
 		running:     make(map[string]*runningTask),
+		reporting:   make(map[heldTask]bool),
 		llm:         opts.LLM,
 		llmPrices:   opts.LLMPrices,
 	}
@@ -217,12 +222,19 @@ func (s *Server) SubmitTask(rpcCtx context.Context, req *grpcapi.TaskRequest) (*
 func (s *Server) CancelTask(_ context.Context, req *grpcapi.CancelTaskRequest) (*grpcapi.CancelTaskResponse, error) {
 	s.mu.Lock()
 	rt, ok := s.running[req.TaskId]
+	ok = ok && (req.Attempt == 0 || req.Attempt == rt.attempt)
 	s.mu.Unlock()
 	if ok {
 		s.log.Info("Cancelling task", "task_id", req.TaskId)
 		rt.cancel(errCancelled)
 	}
 	return &grpcapi.CancelTaskResponse{Cancelled: ok}, nil
+}
+
+// heldTask identifies an attempt this worker runs or is reporting.
+type heldTask struct {
+	id      string
+	attempt int32
 }
 
 // runningTask is a task this worker is running.
@@ -249,13 +261,19 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 	defer s.wg.Done()
 	// Free the slot before reporting the result: the coordinator counts the
 	// slot free as soon as the report arrives and may send the next task
-	// right away.
+	// right away. Heartbeats list the attempt until it has been reported.
+	held := heldTask{task.TaskId, task.Attempt}
 	release := func() {
 		s.mu.Lock()
 		delete(s.running, task.TaskId)
+		s.reporting[held] = true
 		s.mu.Unlock()
 	}
-	defer release()
+	defer func() {
+		s.mu.Lock()
+		delete(s.reporting, held)
+		s.mu.Unlock()
+	}()
 
 	ctx, span := tracing.Start(ctx, "run "+taskType(task.Type), trace.WithAttributes(
 		attribute.String("conductor.task_id", task.TaskId), attribute.Int("conductor.attempt", int(task.Attempt))))
@@ -325,6 +343,10 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 		log.Info("Task completed", "duration", time.Since(start))
 		metrics.WorkerTaskDuration.WithLabelValues(taskType(task.Type), "completed").Observe(time.Since(start).Seconds())
 	}
+	// Tasks may print anything; the report must be text that gRPC can send
+	// and Postgres can store.
+	report.Output, report.ErrorMessage = text.Clean(report.Output), text.Clean(report.ErrorMessage)
+	report.Outputs = text.CleanMap(report.Outputs)
 	release()
 	s.report(ctx, report)
 }
@@ -332,8 +354,8 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 func (s *Server) report(ctx context.Context, req *grpcapi.UpdateTaskStatusRequest) {
 	taskID, status := req.TaskId, req.Status
 	// Results must be reported even if the task was cancelled or the worker
-	// is shutting down, so keep only ctx's trace. Allow long enough to ride
-	// out a coordinator failover.
+	// is shutting down, so keep only ctx's trace. The call retries through
+	// failovers and database outages; Drain bounds it during a shutdown.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportTimeout)
 	defer cancel()
 
@@ -417,6 +439,13 @@ func (s *Server) sendHeartbeat(ctx context.Context) {
 
 	s.mu.Lock()
 	draining, running := s.draining, len(s.running)
+	held := make([]*grpcapi.HeldTask, 0, running+len(s.reporting))
+	for id, rt := range s.running {
+		held = append(held, &grpcapi.HeldTask{TaskId: id, Attempt: rt.attempt})
+	}
+	for h := range s.reporting {
+		held = append(held, &grpcapi.HeldTask{TaskId: h.id, Attempt: h.attempt})
+	}
 	s.mu.Unlock()
 
 	_, err := s.coordinator.SendHeartbeat(ctx, &grpcapi.HeartbeatRequest{
@@ -427,6 +456,8 @@ func (s *Server) sendHeartbeat(ctx context.Context) {
 		Running:         int32(running),
 		Labels:          s.labels,
 		ExclusiveLabels: s.exclusive,
+		Tasks:           held,
+		ListsTasks:      true,
 	})
 	if err != nil {
 		s.log.Warn("Heartbeat failed", "error", err)

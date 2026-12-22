@@ -13,7 +13,7 @@
       <dd>On a laptop with everything in one Docker VM: about 800 no-op tasks per second drained, around 1,000 submissions per second, about 5 ms from submit to dispatch when idle, and under 10 ms dispatch (p50) at 200 tasks per second. Postgres is the limit; see <a href="{{link:operations#scaling}}">scaling</a>.</dd>
 
       <dt>What happens if Postgres goes down?</dt>
-      <dd>Nothing is dispatched or recorded while it is down. Running tasks keep running, and workers retry reporting their results for up to 30 seconds per report. When Postgres returns, coordinators reconnect and re-elect a leader, and anything whose result was lost is recovered as lost and retried. The chaos suite restarts Postgres under load and checks that nothing is lost.</dd>
+      <dd>Nothing is dispatched or recorded while it is down. Running tasks keep running, and workers keep trying to report their results for up to an hour. When Postgres returns, coordinators reconnect and re-elect a leader, and the results are recorded. The chaos suite restarts Postgres under load and checks that nothing is lost.</dd>
 
       <dt>Can a workflow branch on a condition, or loop?</dt>
       <dd>Not today: a workflow is a DAG, and every step runs once its dependencies complete. A step can decide to do nothing (exit 0) based on an earlier step's output, and an <code>agent</code> step loops by design. Conditional steps are a candidate for a future release.</dd>
@@ -63,6 +63,6 @@
 
     <h2 id="more">More reading</h2>
     <ul>
-      <li>In the repository: <code>plan.md</code> (the roadmap), <code>DEVLOG.md</code> (how each phase was built, with diagrams), <code>docs/adr</code> (design decisions), <code>BENCHMARKS.md</code> (numbers and how they were measured).</li>
+      <li>In the repository: <code>DEVLOG.md</code> (how each phase was built, with diagrams), <code>docs/adr</code> (design decisions), <code>BENCHMARKS.md</code> (numbers and how they were measured).</li>
       <li>In these docs: start at the <a href="{{link:overview}}">overview</a>, or jump to the <a href="{{link:quickstart}}">quickstart</a>.</li>
     </ul>

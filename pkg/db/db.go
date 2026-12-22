@@ -11,7 +11,7 @@ import (
 	"net/url"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 // querier is satisfied by both *sql.DB and *sql.Tx, so every query method
@@ -32,10 +32,12 @@ type DB struct {
 // Open connects to Postgres, retrying until ctx is done so components can
 // start before the database is ready.
 func Open(ctx context.Context, dsn string) (*DB, error) {
-	conn, err := sql.Open("postgres", WithUTC(dsn))
+	connector, err := pq.NewConnector(withoutJIT(withIdleLimit(WithUTC(dsn))))
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
+	connector.Dialer(dialer{})
+	conn := sql.OpenDB(connector)
 	conn.SetMaxOpenConns(20)
 	// Keep every connection: a closed one means forking a new backend with
 	// cold caches the next time load spikes.
@@ -59,17 +61,32 @@ func Open(ctx context.Context, dsn string) (*DB, error) {
 	}
 }
 
+// withIdleLimit makes Postgres end transactions whose client went silent. A
+// leader whose host vanished mid-transaction would otherwise keep its share
+// lock on the leader row, and no other could be elected (see BumpEpoch).
+func withIdleLimit(dsn string) string {
+	return withParam(dsn, "idle_in_transaction_session_timeout", "10000")
+}
+
+// withoutJIT turns off JIT compilation. The pick query's cost estimate grows
+// with the tasks table (limits count rows), and past jit_above_cost Postgres
+// spends over a second compiling a query that then runs for 2 ms.
+func withoutJIT(dsn string) string { return withParam(dsn, "jit", "off") }
+
 // WithUTC pins the session time zone to UTC. Several columns are TIMESTAMP
 // without a zone and are compared with NOW(), so the session zone must match
 // the UTC values the code stores.
-func WithUTC(dsn string) string {
+func WithUTC(dsn string) string { return withParam(dsn, "timezone", "UTC") }
+
+// withParam sets a session parameter in a URL DSN that doesn't set it.
+func withParam(dsn, key, value string) string {
 	u, err := url.Parse(dsn)
 	if err != nil || u.Scheme == "" {
 		return dsn
 	}
 	q := u.Query()
-	if q.Get("timezone") == "" {
-		q.Set("timezone", "UTC")
+	if q.Get(key) == "" {
+		q.Set(key, value)
 		u.RawQuery = q.Encode()
 	}
 	return u.String()

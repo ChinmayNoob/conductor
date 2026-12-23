@@ -180,7 +180,9 @@ const (
 	// with it: that kills every process of this user but the shell itself.
 	runScript = `cd /work; { echo 1000 >/proc/self/oom_score_adj; } 2>/dev/null
 "$@" </dev/null; code=$?; kill -9 -1 2>/dev/null; exit $code`
-	packScript = `chmod -R u+rwX /work 2>/dev/null; cd / && tar -cf - work tmp/output 2>/dev/null; true`
+	// A program that killed that shell may have left processes, which could write
+	// into this archive.
+	packScript = `kill -9 -1 2>/dev/null; chmod -R u+rwX /work 2>/dev/null; cd / && tar -cf - work tmp/output 2>/dev/null; true`
 )
 
 var interpreters = map[string][]string{
@@ -469,7 +471,7 @@ func readLeftovers(archive io.Reader) (*leftovers, error) {
 			leave(name, fmt.Sprintf("only %d files are kept", workflow.MaxSandboxFiles))
 			continue
 		}
-		if h.Size < 0 || total+h.Size > workflow.MaxSandboxFileBytes {
+		if h.Size < 0 || h.Size > workflow.MaxSandboxFileBytes-total {
 			leave(name, fmt.Sprintf("only %d MB are kept", workflow.MaxSandboxFileBytes>>20))
 			continue
 		}

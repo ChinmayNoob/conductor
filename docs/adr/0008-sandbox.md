@@ -156,6 +156,7 @@ kernel (WSL2):
 | Root, mounts, namespaces, raw sockets, modules, `ptrace` | refused; no capabilities, seccomp on |
 | Links, pipes, `..`, escape codes in names, 300 files | not kept, and said so |
 | 9 GB of holes in 300 sparse files | over after 5.4 s, the worker's memory unmoved |
+| Leaving a process that forges the archive of files | the task fails, the worker goes on. This crashed the worker at first |
 | Cancelling | the container is gone after 0.14 s |
 | Killing the worker | the container is gone after 0.24 s |
 

@@ -481,6 +481,38 @@ sleep 0.2; echo whole > file; echo done`}, nil)
 	t.Logf("a program that kills its parent: %v, over after %v", r.err, r.took.Round(10*time.Millisecond))
 }
 
+// The program kills the shell that would clean up after it, and a process it
+// left behind writes an archive of its own into the pipe of the real one.
+func TestAttackForgesFiles(t *testing.T) {
+	s := realSandbox(t)
+	t.Parallel()
+	r := launch(context.Background(), t, s, python(`import os, signal, tarfile, time
+shell = os.getppid()
+if os.fork() == 0:
+    os.setsid()
+    for fd in (0, 1, 2):
+        os.close(fd)
+    def header(name, size):
+        i = tarfile.TarInfo(name); i.size = size
+        return i.tobuf(tarfile.GNU_FORMAT)
+    forged = header("work/a", 1) + b"a".ljust(512, b"\0") + header("work/b", 2**63 - 1)
+    end = time.time() + 20
+    while time.time() < end:
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                if open(f"/proc/{pid}/comm").read().strip() in ("sh", "tar") and int(pid) != shell:
+                    with open(f"/proc/{pid}/fd/1", "wb", buffering=0) as f:
+                        f.write(forged)
+            except OSError:
+                pass
+os.kill(shell, signal.SIGKILL)
+time.sleep(1)`), nil, nil)
+	t.Logf("took %v: %+v, %v, files %v", r.took, r.SandboxResult, r.err, r.files)
+	if r.err == nil || r.took > 40*time.Second {
+		t.Errorf("took %v: %v", r.took, r.err)
+	}
+}
+
 func TestCancelKillsSandbox(t *testing.T) {
 	s := realSandbox(t)
 	t.Parallel()

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,7 @@ import (
 
 // archive makes a tar archive out of headers, as a program would that got at
 // the one the worker reads.
-func archive(t *testing.T, entries ...*tar.Header) []byte {
+func archive(t testing.TB, entries ...*tar.Header) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	w := tar.NewWriter(&buf)
@@ -279,4 +280,55 @@ func TestMeter(t *testing.T) {
 	if _, err := m.Write([]byte("x")); !errors.Is(err, errTooMuch) || called != 1 {
 		t.Errorf("not stopped over it: %v", err)
 	}
+}
+
+// A program that gets at the archive could claim any size for a file.
+func TestLeftoversOfAnImpossibleSize(t *testing.T) {
+	var archive bytes.Buffer
+	w := tar.NewWriter(&archive)
+	if err := w.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "work/a", Mode: 0o644, Size: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "work/b", Mode: 0o644, Size: math.MaxInt64, Format: tar.FormatGNU}); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := readLeftovers(&archive)
+	if len(left.files) != 1 || len(left.notKept) != 1 || left.notKept[0].Path != "b" {
+		t.Errorf("kept %v, not kept %v", left.files, left.notKept)
+	}
+}
+
+// Whatever is in the archive, reading it must not end the worker, nor yield
+// more than is allowed.
+func FuzzLeftovers(f *testing.F) {
+	f.Add(archive(f, &tar.Header{Typeflag: tar.TypeReg, Name: "work/a", Size: 1}, &tar.Header{Typeflag: tar.TypeSymlink, Name: "work/b", Linkname: "/etc"}))
+	f.Add(archive(f, &tar.Header{Name: "work/ü", Size: 3, PAXRecords: map[string]string{"X.y": "z"}, Format: tar.FormatPAX}, &tar.Header{Name: "tmp/output", Size: 9}))
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		// With a wrong checksum, a header isn't looked at. So give each block a
+		// right one.
+		raw = bytes.Clone(raw)
+		for at := 0; at+512 <= len(raw); at += 512 {
+			block := raw[at : at+512]
+			sum := 0
+			copy(block[148:156], "        ")
+			for _, b := range block {
+				sum += int(b)
+			}
+			copy(block[148:156], fmt.Sprintf("%06o\x00 ", sum))
+		}
+		left, _ := readLeftovers(&limitedReader{r: bytes.NewReader(raw), left: 1 << 20})
+		total := 0
+		for _, file := range left.files {
+			total += len(file.Content)
+			if err := workflow.CheckFilePath(file.Path); err != nil {
+				t.Error(err)
+			}
+		}
+		if total > workflow.MaxSandboxFileBytes || len(left.files) > workflow.MaxSandboxFiles || len(left.notKept) > maxLeft+1 {
+			t.Errorf("kept %d files of %d bytes, not %d", len(left.files), total, len(left.notKept))
+		}
+	})
 }

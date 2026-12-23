@@ -32,6 +32,7 @@ type fakeConductor struct {
 	schedules   map[string]map[string]any
 	namespaces  map[string]bool
 	started     int
+	late        string // ns/name of a definition that arrives right after it was missed
 }
 
 func newFakeConductor(t *testing.T) (*fakeConductor, *conductor.Client) {
@@ -138,6 +139,9 @@ func (f *fakeConductor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if wf, ok := s["workflow"].(map[string]any); ok && len(f.definitions[ns+"/"+wf["name"].(string)]) == 0 {
 			reply(w, http.StatusBadRequest, map[string]string{"error": "no workflow definition named " + wf["name"].(string)})
+			if f.late != "" {
+				f.definitions[f.late] = []string{"{}"}
+			}
 			return
 		}
 		key := ns + "/" + strings.TrimPrefix(r.URL.Path, "/v1/schedules/")
@@ -458,6 +462,26 @@ func TestScheduleLifecycle(t *testing.T) {
 	}
 	if len(f.schedules) != 0 {
 		t.Fatalf("schedules left: %v", f.schedules)
+	}
+}
+
+// The workflow is applied between Conductor's refusal and the question whether
+// it exists. The schedule must not count as invalid then.
+func TestScheduleMeetsItsWorkflow(t *testing.T) {
+	sch := &v1alpha1.Schedule{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "apps", Generation: 1},
+		Spec: v1alpha1.ScheduleSpec{Cron: "0 3 * * *", ConductorNamespace: "reports",
+			Workflow: &v1alpha1.ScheduledWorkflow{Name: "nightly-report"}},
+	}
+	f, kc, opts := setup(t, sch)
+	f.late = "reports/nightly-report"
+	if _, err := reconcile(t, &ScheduleReconciler{Client: kc, Options: opts}, "nightly"); err != nil {
+		t.Fatal(err)
+	}
+	var got v1alpha1.Schedule
+	_ = kc.Get(context.Background(), client.ObjectKeyFromObject(sch), &got)
+	if c := ready(got.Status.Conditions); c == nil || c.Status != metav1.ConditionTrue || f.schedules["reports/nightly"] == nil {
+		t.Fatalf("Ready = %+v, schedules %v", c, f.schedules)
 	}
 }
 

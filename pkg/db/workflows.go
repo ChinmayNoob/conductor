@@ -391,8 +391,12 @@ const maxShownResult = 16 << 10
 
 // stepOutputs are a step's outputs, wherever they come from: its task (t),
 // itself (s: a decision, or what its items came to) or its agent (a).
-const stepOutputs = `COALESCE(t.outputs, s.step_outputs,
-	CASE WHEN a.answer IS NOT NULL THEN jsonb_build_object('answer', a.answer) END, '{}')`
+const stepOutputs = `COALESCE(t.outputs, s.step_outputs, ` + agentOutputs + `, '{}')`
+
+// agentOutputs are those of an agent that is done: its answer, and the task
+// that has the files of its workspace, if it ran code.
+const agentOutputs = `CASE WHEN a.status = 'COMPLETED' THEN
+	jsonb_strip_nulls(jsonb_build_object('answer', a.answer, 'files', NULLIF(a.spec->>'workspace', ''))) END`
 
 func (db *DB) GetStepStates(ctx context.Context, workflowID uuid.UUID) ([]*StepState, error) {
 	rows, err := db.q.QueryContext(ctx,

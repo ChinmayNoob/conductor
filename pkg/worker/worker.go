@@ -22,6 +22,7 @@ import (
 	"github.com/ChinmayNoob/conductor/pkg/metrics"
 	"github.com/ChinmayNoob/conductor/pkg/text"
 	"github.com/ChinmayNoob/conductor/pkg/tracing"
+	"github.com/ChinmayNoob/conductor/pkg/workflow"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -60,10 +61,12 @@ type Server struct {
 	maxOutput   int
 	env         []string     // base environment for tasks
 	docker      *docker      // nil if containers aren't available
+	sandbox     *sandbox     // nil if sandboxes aren't available
 	kube        *kube        // nil if Kubernetes tasks aren't enabled
 	llm         llm.Provider // nil if no language model is configured
 	llmPrices   llm.Prices
 	execute     Executor
+	program     ProgramExecutor
 	coordinator grpcapi.CoordinatorServiceClient
 	log         *slog.Logger
 
@@ -97,11 +100,13 @@ type Options struct {
 	PassEnv []string
 	// DockerSocket enables the container executor if the daemon answers.
 	DockerSocket string
+	// Sandbox is how sandbox tasks run, with the same daemon.
+	Sandbox SandboxOptions
 	// Kube enables Kubernetes tasks, if the worker runs in a cluster.
 	Kube *KubeOptions
 	// Types limits the task types the worker runs (shell, http, container,
-	// k8s, llm, mcp); empty means every type it can. A worker holding Kubernetes
-	// credentials should run only k8s tasks: shell tasks run as the
+	// k8s, sandbox, llm, mcp); empty means every type it can. A worker holding
+	// Kubernetes credentials should run only k8s tasks: shell tasks run as the
 	// worker's user and could read them.
 	Types []string
 	// LLM enables llm tasks; nil disables them. Prices turn token usage
@@ -111,12 +116,18 @@ type Options struct {
 	Coordinator grpcapi.CoordinatorServiceClient
 	// Execute, if set, runs every task in place of the worker's own executors.
 	Execute Executor
+	// ExecuteProgram, if set along with it, runs the programs of sandbox tasks.
+	ExecuteProgram ProgramExecutor
 	// Log is where the worker logs; nil is the default logger.
 	Log *slog.Logger
 }
 
 // Executor runs a task and returns its output and named outputs.
 type Executor func(ctx context.Context, task *grpcapi.TaskRequest) (output string, outputs map[string]string, err error)
+
+// ProgramExecutor runs the program of a sandbox task and returns what it did
+// and the files it left. An error means that it didn't get to run.
+type ProgramExecutor func(ctx context.Context, task *grpcapi.TaskRequest) (*workflow.SandboxResult, []*grpcapi.File, error)
 
 func NewServer(opts Options) *Server {
 	ctx, kill := context.WithCancelCause(context.Background())
@@ -129,6 +140,7 @@ func NewServer(opts Options) *Server {
 		env:         baseEnv(opts.PassEnv),
 		coordinator: opts.Coordinator,
 		execute:     opts.Execute,
+		program:     opts.ExecuteProgram,
 		log:         cmp.Or(opts.Log, slog.Default()),
 		tasksCtx:    ctx,
 		killTasks:   kill,
@@ -165,6 +177,20 @@ func NewServer(opts Options) *Server {
 		} else {
 			s.docker = d
 			s.labels[LabelContainer] = "true"
+		}
+	}
+	if opts.DockerSocket != "" && runs("sandbox") {
+		d := newDocker(opts.DockerSocket)
+		err := d.Ping(context.Background())
+		if err != nil {
+			s.log.Info("Sandbox tasks disabled: Docker is not reachable", "socket", opts.DockerSocket, "error", err)
+		}
+		// A worker meant for sandboxes takes them all the same, and fails them
+		// with the reason. Otherwise they would wait, and nobody knew why.
+		if err == nil || slices.Contains(opts.Types, "sandbox") {
+			s.sandbox = &sandbox{docker: d, opts: opts.Sandbox}
+			s.sandbox.opts.Image = cmp.Or(opts.Sandbox.Image, DefaultSandboxImage)
+			s.labels[LabelSandbox] = "true"
 		}
 	}
 	if opts.Kube != nil && runs("k8s") {
@@ -258,7 +284,7 @@ type runningTask struct {
 	out     *cappedBuffer // readable while it runs
 }
 
-// GetTaskOutput returns a running task's output so far. Shell and
+// GetTaskOutput returns a running task's output so far. Shell, sandbox and
 // Kubernetes tasks produce output while running, and language models answer
 // word by word; the others report their output when they finish.
 func (s *Server) GetTaskOutput(_ context.Context, req *grpcapi.TaskOutputRequest) (*grpcapi.TaskOutputResponse, error) {
@@ -324,7 +350,16 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 	)
 	if s.execute != nil {
 		taskCtx, cancel := context.WithTimeout(ctx, timeout)
-		res.output, res.outputs, err = s.execute(taskCtx, task)
+		if s.program != nil && task.Type == workflow.TypeSandbox {
+			var did *workflow.SandboxResult
+			var files []*grpcapi.File
+			if did, files, err = s.program(taskCtx, task); err == nil {
+				res, err = programResult(task.TaskId, did, files)
+				res.output = did.Stdout + did.Stderr
+			}
+		} else {
+			res.output, res.outputs, err = s.execute(taskCtx, task)
+		}
 		cancel()
 	} else {
 		res, err = s.executeTask(ctx, task, env, timeout)
@@ -342,6 +377,9 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 		log.Warn("Task failed", "error", err, "duration", time.Since(start), "permanent", isPermanent, "retry_after", retryAfter)
 		metrics.WorkerTaskDuration.WithLabelValues(taskType(task.Type), "failed").Observe(time.Since(start).Seconds())
 		span.SetStatus(codes.Error, err.Error())
+		if res.sandbox != nil && context.Cause(ctx) != nil {
+			res.sandbox = nil // what the program did was cut short
+		}
 		report.Status, report.ErrorMessage, report.Outputs = grpcapi.TaskStatus_FAILED, err.Error(), nil
 		report.RetryAfterSeconds, report.Permanent = int32(retryAfter.Round(time.Second)/time.Second), isPermanent
 		if retryAfter > 0 && report.RetryAfterSeconds == 0 {
@@ -355,6 +393,11 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 	// and Postgres can store.
 	report.Output, report.ErrorMessage = text.Clean(report.Output), text.Clean(report.ErrorMessage)
 	report.Outputs = text.CleanMap(report.Outputs)
+	if res.sandbox != nil {
+		if err := res.sandbox.addTo(report); err != nil {
+			log.Error("Failed to report what a sandbox did", "error", err)
+		}
+	}
 	release()
 	s.report(ctx, report)
 }
@@ -372,6 +415,11 @@ func (s *Server) executeTask(ctx context.Context, task *grpcapi.TaskRequest, env
 		res.output, res.outputs, err = s.kube.run(ctx, task.TaskId, task.Attempt, task.SpecJson, env, timeout, s.outputOf(task.TaskId))
 	case "llm":
 		res, err = s.runLLM(ctx, task.SpecJson, timeout, s.outputOf(task.TaskId))
+	case "sandbox":
+		// Not env, which has more than the program was given.
+		out := s.outputOf(task.TaskId)
+		res, err = s.sandbox.run(ctx, task, task.Env, timeout, out)
+		res.output = out.String()
 	case "mcp":
 		res, err = s.runMCP(ctx, task.TaskId, task.SpecJson, taskEnv(s.env, env), timeout)
 	default:
@@ -408,6 +456,9 @@ func (s *Server) RunHeartbeats(ctx context.Context) {
 		s.kube.deleteOwnLeftovers(ctx)
 		go s.kube.sweepOrphans(ctx, k8sOrphanAge)
 	}
+	if s.sandbox != nil {
+		go s.sweepSandboxes(ctx)
+	}
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
 
@@ -418,6 +469,26 @@ func (s *Server) RunHeartbeats(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.sendHeartbeat(ctx)
+		}
+	}
+}
+
+// sweepSandboxes removes the sandboxes of any worker on this Docker that
+// outlived their task, now and then once a minute.
+func (s *Server) sweepSandboxes(ctx context.Context) {
+	for {
+		sweepCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		n, err := s.sandbox.sweep(sweepCtx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			s.log.Warn("Failed to look for leftover sandboxes", "error", err)
+		} else if n > 0 {
+			s.log.Info("Removed leftover sandboxes", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Minute):
 		}
 	}
 }

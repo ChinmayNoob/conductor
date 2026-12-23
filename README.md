@@ -13,6 +13,7 @@ Run shell commands, HTTP calls and containers across a cluster of workers, with:
 - queues with concurrency and rate limits, and label-based routing
 - namespaces with quotas
 - **AI steps**: model calls with token budgets, human approvals, and agents that survive a crash without repeating finished tool calls
+- **sandboxes** for code that a model wrote: no network, no secrets, hard limits
 - a **web dashboard**, Prometheus metrics, OpenTelemetry tracing and live task output
 - **Kubernetes**: a Helm chart for a highly available cluster, workers that scale on queue depth down to zero, tasks that run as their own pods, and an operator for managing workflows with GitOps
 
@@ -104,7 +105,7 @@ conductorctl task requeue <id>        # give one a fresh set of retries
 
 | Field | Default | Meaning |
 |---|---|---|
-| `type` | `shell` | `shell` runs `command` with `sh -c`. `http` sends `http.{method,url,headers,body}`. `container` runs `container.{image,command,memory,cpus,network}`. `k8s` runs `k8s.{image,command,args,cpu,memory,service_account,node_selector}` as its own pod. `llm` calls a model (see [AI steps](#ai-steps)). |
+| `type` | `shell` | `shell` runs `command` with `sh -c`. `http` sends `http.{method,url,headers,body}`. `container` runs `container.{image,command,memory,cpus,network}`. `sandbox` runs [code nobody has reviewed](#code-that-nobody-has-reviewed). `k8s` runs `k8s.{image,command,args,cpu,memory,service_account,node_selector}` as its own pod. `llm` calls a model (see [AI steps](#ai-steps)). |
 | `env` | | Extra environment variables for the task |
 | `labels` | | Only workers with all these labels run the task, e.g. `{"gpu": "true"}` |
 | `queue` | `default` | Queues can have concurrency and rate limits (see below) |
@@ -169,7 +170,7 @@ conductorctl workflow cancel <id>                   # cancel running steps, comp
 - Steps take `retries`, `retry_delay`, `timeout`, `priority`, `queue` and `labels`, and `defaults:` sets them for every step.
 - Each run keeps a snapshot of the definition version it started with, so editing a workflow never affects runs in flight.
 
-Bundled examples: `trip_booking`, `trip_booking_fail`, `trip_booking_slow`, `order_pipeline`, `invoice_run` (one step per item of a list), `release_service`, `repo_guide` (an agent with MCP tools) and `issue_triage` (started by GitHub) (in [examples/workflows](examples/workflows)).
+Bundled examples: `trip_booking`, `trip_booking_fail`, `trip_booking_slow`, `order_pipeline`, `invoice_run` (one step per item of a list), `release_service`, `repo_guide` (an agent with MCP tools), `code_agent` (an agent that writes programs), `reviewed_code` (a person reads them first) and `issue_triage` (started by GitHub) (in [examples/workflows](examples/workflows)).
 
 ### Workflows as code
 
@@ -285,6 +286,34 @@ conductorctl ai workflow "fetch and render in parallel, then publish" -save   # 
 ```
 
 Design notes: [ADR 0003](docs/adr/0003-ai-features.md). For tests and demos, `docker compose --profile mock-llm` runs a free scripted model server.
+
+### Code that nobody has reviewed
+
+An agent that can write a program and see what it does computes instead of guessing. `run_code` gives it that, in a sandbox:
+
+```yaml
+steps:
+  - name: analyse
+    agent:
+      prompt: "${{ inputs.question }} The data is in sales.csv. Write your findings to report.md."
+      run_code: {timeout: 20s, memory: 128m, files: {sales.csv: "${{ inputs.data }}"}}
+  - name: report                                   # a sandbox of its own, with the files the agent left
+    depends_on: [analyse]
+    sandbox: {language: shell, code: cat report.md, files_from: "${{ steps.analyse.outputs.files }}"}
+```
+
+```bash
+docker compose --profile sandbox up -d             # a worker that runs only sandboxes
+conductorctl task submit -type sandbox -code program.py -file data.csv -wait
+```
+
+- **Each program gets a container with nothing in it:** no network, no secrets, none of the run's inputs, a read-only root, no privileges, and limits on memory, CPU, processes, disk, output and time. If Docker can't enforce one of them, the task fails instead of running with less.
+- **Files survive.** What a program leaves is kept with its task, and the agent's next program finds it, on any worker, also after a crash.
+- **The container ends with its worker**, within a second, and with a cancelled task.
+- **What comes back is treated as hostile** too: names of files, links, escape codes, HTML.
+- **Containers share the host's kernel.** If strangers can decide what is run, use gVisor (`gvisor: true`) or machines of their own.
+
+[code_agent.yaml](examples/workflows/code_agent.yaml) writes a program, reads the error and corrects it, also with the free scripted model. In [reviewed_code.yaml](examples/workflows/reviewed_code.yaml) a person reads the program first. What a sandbox protects against, what not, and how it was attacked: [ADR 0008](docs/adr/0008-sandbox.md).
 
 ### From Claude, Cursor and other AI tools (MCP)
 
@@ -448,7 +477,7 @@ Reference setups: [Terraform for GKE with Cloud SQL](deploy/terraform/gke) and [
 - **API keys:** `CONDUCTOR_API_KEY` creates the first admin key on startup. Other keys are bound to one namespace. Only SHA-256 hashes are stored.
 - **Cluster token:** every gRPC call between components carries `CONDUCTOR_CLUSTER_TOKEN`.
 - **Mutual TLS:** set `CONDUCTOR_TLS_CERT`, `CONDUCTOR_TLS_KEY` and `CONDUCTOR_TLS_CA` (try `./scripts/gen-dev-certs.sh` with `docker-compose.tls.yml`).
-- **Task isolation:** tasks run as an unprivileged user with a minimal environment. Container tasks need a worker with the Docker socket, which is opt-in (`docker compose --profile containers up -d`) because socket access is equivalent to root on the host. On Kubernetes, `k8s` tasks run as their own locked-down pods instead; only the pool that creates them holds a Kubernetes token (a Role for pods in the task namespace), and it runs no task code.
+- **Task isolation:** tasks run as an unprivileged user with a minimal environment. Container tasks need a worker with the Docker socket, which is opt-in (`docker compose --profile containers up -d`) because socket access is equivalent to root on the host. On Kubernetes, `k8s` tasks run as their own locked-down pods instead; only the pool that creates them holds a Kubernetes token (a Role for pods in the task namespace), and it runs no task code. Code you don't trust belongs in a [sandbox](#code-that-nobody-has-reviewed).
 
 ## Configuration
 
@@ -466,6 +495,7 @@ All settings are environment variables; [.env.example](.env.example) lists them.
 | `CONDUCTOR_K8S_TASKS` | `false` | Run `k8s` tasks as pods (workers in a cluster; the chart sets this up) |
 | `CONDUCTOR_WORKER_TASK_TYPES` | | Run only these task types, e.g. `k8s` (default: every type the worker can) |
 | `CONDUCTOR_WORKER_PASS_ENV` | | Worker variables tasks may see, e.g. `AWS_REGION` |
+| `CONDUCTOR_SANDBOX_IMAGE` / `_GVISOR` | `python:3.14-slim` / `false` | The image of sandboxes that name none; run them all on gVisor |
 | `CONDUCTOR_PRIORITY_AGING` | `60s` | Waiting tasks gain one priority level per interval (`0` disables it) |
 | `CONDUCTOR_RETENTION` | `0` | Delete tasks and workflow runs this long after they finish, e.g. `30d` (`0` keeps them forever) |
 | `CONDUCTOR_SHUTDOWN_TIMEOUT` | `25s` | How long a stopping worker lets running tasks finish |

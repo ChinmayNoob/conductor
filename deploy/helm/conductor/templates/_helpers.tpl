@@ -278,7 +278,7 @@ true
 {{- $types := $pool.taskTypes | default (list "shell" "http" "llm" "mcp") }}
 {{- range $types }}
 {{- if and (eq . "llm") (not (include "conductor.llmEnabled" $)) }}
-{{- else if ne . "container" }}{{ $_ := set $labels (printf "type.%s" .) "true" }}{{ end }}
+{{- else if not (has . (list "container" "sandbox")) }}{{ $_ := set $labels (printf "type.%s" .) "true" }}{{ end }}
 {{- end }}
 {{- toJson $labels }}
 {{- end }}

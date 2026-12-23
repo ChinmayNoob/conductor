@@ -14,14 +14,14 @@ import (
 // got back says more than its name.
 
 func printCode(wf *client.Workflow) error {
-	fmt.Printf("Code:     %s\n", codeState(wf))
+	printf("Code:     %s\n", codeState(wf))
 	if len(wf.Code.Result) > 0 {
-		fmt.Printf("Result:   %s\n", truncate(string(wf.Code.Result), 200))
+		printf("Result:   %s\n", truncate(string(wf.Code.Result), 200))
 	}
 	if len(wf.Steps) == 0 {
 		return nil
 	}
-	fmt.Println()
+	println()
 	tw := table("STEP", "STATUS", "CALL", "RESULT")
 	for _, s := range wf.Steps {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Name, codeStatus(&s), truncate(cmp.Or(s.Call, "-"), 50), truncate(outcome(&s), 60))

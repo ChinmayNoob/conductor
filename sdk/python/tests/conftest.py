@@ -75,6 +75,15 @@ def make_client(request: pytest.FixtureRequest) -> Iterator[MakeClient]:
 
 
 @pytest.fixture
+def sandbox_worker() -> None:
+    """Skips a test if no worker of the server at CONDUCTOR_URL runs sandboxes."""
+    with Client() as client:
+        workers = client.request("GET", "/v1/workers")
+    if not any(w["status"] == "healthy" and "type.sandbox" in w.get("labels", {}) for w in workers):
+        pytest.skip("no worker runs sandboxes")
+
+
+@pytest.fixture
 def delays(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """Records how long a client would wait before it repeats a request, and
     makes it not wait."""

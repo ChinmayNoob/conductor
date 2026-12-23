@@ -201,6 +201,7 @@ func RunWorker(ctx context.Context, cfg *config.Config) error {
 		MaxOutput:    cfg.MaxOutputBytes,
 		PassEnv:      cfg.Worker.PassEnv,
 		DockerSocket: cfg.Worker.DockerSocket,
+		Sandbox:      worker.SandboxOptions{Image: cfg.Worker.Sandbox.Image, GVisor: cfg.Worker.Sandbox.GVisor},
 		Kube:         kubeOptions(cfg.Worker.K8s),
 		LLM:          provider,
 		LLMPrices:    prices,
@@ -311,6 +312,10 @@ func bootstrapAPIKey(ctx context.Context, database *db.DB, cfg *config.Config) e
 	return database.EnsureAPIKey(ctx, "bootstrap", security.HashAPIKey(cfg.APIKey), security.KeyPrefix(cfg.APIKey), true)
 }
 
+// maxMessage is the largest message a server accepts. The largest there are
+// carry the files of a sandbox (workflow.MaxSandboxFileBytes) and its output.
+const maxMessage = 16 << 20
+
 func grpcOptions(cfg *config.Config) ([]grpc.ServerOption, []grpc.DialOption, error) {
 	serverOpts, err := security.ServerOptions(cfg)
 	if err != nil {
@@ -324,7 +329,7 @@ func grpcOptions(cfg *config.Config) ([]grpc.ServerOption, []grpc.DialOption, er
 	notHeartbeat := otelgrpc.WithFilter(func(info *stats.RPCTagInfo) bool {
 		return !strings.HasSuffix(info.FullMethodName, "/SendHeartbeat")
 	})
-	serverOpts = append(serverOpts, grpc.StatsHandler(otelgrpc.NewServerHandler(notHeartbeat)))
+	serverOpts = append(serverOpts, grpc.StatsHandler(otelgrpc.NewServerHandler(notHeartbeat)), grpc.MaxRecvMsgSize(maxMessage))
 	dialOpts = append(dialOpts, grpc.WithStatsHandler(otelgrpc.NewClientHandler(notHeartbeat)))
 	return serverOpts, dialOpts, nil
 }

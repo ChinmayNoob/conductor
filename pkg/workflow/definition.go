@@ -95,6 +95,7 @@ type Action struct {
 	K8s       *K8sSpec          `yaml:"k8s,omitempty" json:"k8s,omitempty"`
 	LLM       *LLMSpec          `yaml:"llm,omitempty" json:"llm,omitempty"`
 	MCP       *MCPSpec          `yaml:"mcp,omitempty" json:"mcp,omitempty"`
+	Sandbox   *SandboxSpec      `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`
 	Approval  *ApprovalSpec     `yaml:"approval,omitempty" json:"approval,omitempty"`
 	Signal    *SignalSpec       `yaml:"signal,omitempty" json:"signal,omitempty"`
 	Agent     *AgentSpec        `yaml:"agent,omitempty" json:"agent,omitempty"`
@@ -142,15 +143,20 @@ type LLMSpec struct {
 // AgentSpec is a model that calls tools in a loop until it answers. Every
 // model call and every tool call is its own task, so a crash resumes from
 // the last finished call instead of starting over. The answer is the step's
-// "answer" output.
+// "answer" output; with run_code, "files" stands for the files its programs
+// left, for the files_from of a later sandbox.
 type AgentSpec struct {
-	Model       string      `yaml:"model,omitempty" json:"model,omitempty"`
-	System      string      `yaml:"system,omitempty" json:"system,omitempty"`
-	Prompt      string      `yaml:"prompt" json:"prompt"`
-	Tools       []AgentTool `yaml:"tools,omitempty" json:"tools,omitempty"`
-	MCP         []AgentMCP  `yaml:"mcp,omitempty" json:"mcp,omitempty"`               // servers whose tools it may also call
-	MaxTokens   int         `yaml:"max_tokens,omitempty" json:"max_tokens,omitempty"` // per model call
-	Temperature *float64    `yaml:"temperature,omitempty" json:"temperature,omitempty"`
+	Model  string      `yaml:"model,omitempty" json:"model,omitempty"`
+	System string      `yaml:"system,omitempty" json:"system,omitempty"`
+	Prompt string      `yaml:"prompt" json:"prompt"`
+	Tools  []AgentTool `yaml:"tools,omitempty" json:"tools,omitempty"`
+	MCP    []AgentMCP  `yaml:"mcp,omitempty" json:"mcp,omitempty"` // servers whose tools it may also call
+	// RunCode gives the model the tool run_code: it writes a program, which
+	// runs in a sandbox with these settings, and sees what it printed. The
+	// files a program leaves are there for the next one.
+	RunCode     *SandboxSpec `yaml:"run_code,omitempty" json:"run_code,omitempty"`
+	MaxTokens   int          `yaml:"max_tokens,omitempty" json:"max_tokens,omitempty"` // per model call
+	Temperature *float64     `yaml:"temperature,omitempty" json:"temperature,omitempty"`
 	// Limits on the whole run.
 	MaxTurns     int      `yaml:"max_turns,omitempty" json:"max_turns,omitempty"`           // model calls (default 10)
 	MaxToolCalls int      `yaml:"max_tool_calls,omitempty" json:"max_tool_calls,omitempty"` // default 50
@@ -614,6 +620,19 @@ func (d *Definition) validateAction(a Action, where string, visible scope) error
 			add("mcp: %v", err)
 		}
 		eachString("mcp.arguments", a.MCP.Arguments, checkExpr)
+	case TypeSandbox:
+		if a.Sandbox == nil {
+			add("sandbox steps need 'sandbox.code'")
+			break
+		}
+		if err := validateSandboxStep(a.Sandbox); err != nil {
+			add("%v", err)
+		}
+		checkExpr("sandbox.code", a.Sandbox.Code)
+		checkExpr("sandbox.files_from", a.Sandbox.FilesFrom)
+		for path, content := range a.Sandbox.Files {
+			checkExpr("sandbox.files."+path, content)
+		}
 	case TypeApproval:
 		if a.Approval != nil {
 			if o := a.Approval.OnTimeout; o != "" && o != "approve" && o != "reject" {
@@ -642,8 +661,14 @@ func (d *Definition) validateAction(a Action, where string, visible scope) error
 		}
 		checkExpr("agent.prompt", a.Agent.Prompt)
 		checkExpr("agent.system", a.Agent.System)
+		if a.Agent.RunCode != nil {
+			for path, content := range a.Agent.RunCode.Files {
+				checkExpr("agent.run_code.files."+path, content)
+			}
+			checkExpr("agent.run_code.files_from", a.Agent.RunCode.FilesFrom)
+		}
 	default:
-		add("unknown type %q (want shell, http, container, k8s, llm, mcp, approval, signal or agent)", a.Type)
+		add("unknown type %q (want shell, http, container, k8s, llm, mcp, sandbox, approval, signal or agent)", a.Type)
 	}
 	// Each type has its own settings, and only those.
 	if own, ok := typeSettings[a.Kind()]; ok {
@@ -670,6 +695,7 @@ func (d *Definition) validateAction(a Action, where string, visible scope) error
 // typeSettings names the key holding each type's settings.
 var typeSettings = map[string]string{
 	TypeShell: "run", TypeHTTP: "http", TypeContainer: "container", TypeK8s: "k8s", TypeLLM: "llm", TypeMCP: "mcp",
+	TypeSandbox:  "sandbox",
 	TypeApproval: "approval", TypeSignal: "signal", TypeAgent: "agent",
 }
 
@@ -682,7 +708,7 @@ func (a Action) settings() []string {
 	}{
 		{"agent", a.Agent != nil}, {"approval", a.Approval != nil}, {"container", a.Container != nil},
 		{"http", a.HTTP != nil}, {"k8s", a.K8s != nil}, {"llm", a.LLM != nil}, {"mcp", a.MCP != nil}, {"run", a.Run != ""},
-		{"signal", a.Signal != nil},
+		{"sandbox", a.Sandbox != nil}, {"signal", a.Signal != nil},
 	} {
 		if s.set {
 			keys = append(keys, s.key)
@@ -831,6 +857,14 @@ func validateAgent(a *AgentSpec) error {
 			if typ, _ := t.Parameters["type"].(string); typ != "object" {
 				add("%s: parameters must be a JSON Schema with type: object", where)
 			}
+		}
+	}
+	if a.RunCode != nil {
+		if seen[RunCodeTool] {
+			add("agent.run_code: a tool is already named %q", RunCodeTool)
+		}
+		if err := validateRunCode(a.RunCode); err != nil {
+			add("agent.run_code: %v", err)
 		}
 	}
 	if err := validateAgentMCP(a.MCP); err != nil {

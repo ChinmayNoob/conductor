@@ -4,11 +4,12 @@
 
 import {
   api, get, stream, followEvents, h, s, toast, poll, session,
-  shortID, ago, took, when, span, statusEl, lampOf, terminalTask, terminalWorkflow,
+  plain, shortID, ago, took, when, span, statusEl, lampOf, terminalTask, terminalWorkflow,
 } from "./core.js";
 import * as mimic from "./mimic.js";
 import * as register from "./register.js";
 import * as fork from "./fork.js";
+import * as sandbox from "./sandbox.js";
 
 // --- building blocks ------------------------------------------------------------
 
@@ -276,7 +277,7 @@ export function task([id]) {
       const atBottom = consoleEl.scrollTop + consoleEl.clientHeight >= consoleEl.scrollHeight - 8;
       for (const part of chunk.split(/(\n--- attempt \d+ ---\n)/)) {
         if (/^\n--- attempt \d+ ---\n$/.test(part)) consoleEl.append(h("span", { class: "sep" }, part));
-        else if (part) consoleEl.append(part);
+        else if (part) consoleEl.append(plain(part));
       }
       if (atBottom) consoleEl.scrollTop = consoleEl.scrollHeight;
     }, following.signal).catch(() => {}).finally(() => { following = null; });
@@ -304,7 +305,7 @@ export function task([id]) {
       h("div", { class: "actions" }, actions)));
 
     const facts = [
-      ["Command", h("code", { class: "mono" }, commandOf(t))],
+      t.type !== "sandbox" && ["Command", h("code", { class: "mono" }, commandOf(t))],
       ["Type", t.type], ["Queue", t.queue],
       ["Attempt", `${t.attempt || 0}` + (t.max_retries ? ` · retries ${t.retry_count}/${t.max_retries}` : "")],
       ["Worker", t.worker_id ?? "–"],
@@ -325,8 +326,10 @@ export function task([id]) {
         h("div", {}, h("span", { class: "title" }, t.status === "FAILED" ? "Failed" : "Last attempt failed"), h("span", { class: "mono" }, t.error_message))),
       t.status === "FAILED" && explainEl,
       panel("Details", h("dl", { class: "facts" }, facts.map(([k, v]) => h("div", { class: k === "Command" ? "wide" : null }, h("dt", {}, k), h("dd", {}, v))))),
+      t.type === "sandbox" && panel("Program", sandbox.program(t)),
       outputs.length > 0 && panel("Outputs", h("div", { class: "outputs" }, outputs.map(([k, v]) => h("code", {}, `${k}=${v.length > 600 ? v.slice(0, 600) + "…" : v}`)))),
       panel("Output", consoleEl),
+      t.sandbox && panel("Sandbox", sandbox.result(t)),
       panel("Attempts", attemptsEl));
   };
 
@@ -385,7 +388,7 @@ export function task([id]) {
       draw(t);
       if (t.status === "FAILED") loadExplanation().catch(() => {});
       await loadAttempts();
-      if (terminalTask(t.status) && !following) consoleEl.textContent = t.output || "";
+      if (terminalTask(t.status) && !following) consoleEl.textContent = plain(t.output || "");
       else if (!following) follow();
     }
   };
@@ -473,7 +476,7 @@ export function workflow([id]) {
     }
     return h("div", { class: "wait" },
       h("span", { class: "plate" }, (w.waiting ? "Waiting for " : "") + (w.kind === "approval" ? "approval" : "signal")),
-      h("div", {}, w.message || ""),
+      sandbox.question(w.message || ""),
       w.waiting && w.deadline && h("div", { class: "faint" }, "Decides itself " + ago(w.deadline)),
       w.waiting && entry && h("div", { class: "faint" }, "It was still waiting then."),
       w.waiting && !entry && w.kind === "approval" && h("div", { class: "actions-row" }, comment,
@@ -497,9 +500,10 @@ export function workflow([id]) {
     const a = await get("/agent-runs/" + st.agent_run_id);
     if (selected !== st.name) return;
     agentNow = a;
-    const text = (m) => {
-      const calls = (m.tool_calls || []).map((c) => `${c.name}(${c.arguments})`).join(", ");
-      return [m.content, calls && "→ " + calls].filter(Boolean).join("\n");
+    const call = (c) => {
+      const code = c.name === "run_code" && sandbox.codeOf(c.arguments);
+      return code ? [h("pre", {}, `→ ${c.name}, ${code.language}:`), sandbox.source(code.code)]
+        : h("pre", {}, `→ ${c.name}(${c.arguments})`.slice(0, 1500));
     };
     replace(agentEl, h("div", { style: "margin-top:14px" },
       h("span", { class: "plate" }, `Agent · turn ${a.turn} · ${a.tool_calls} tool calls · ${a.llm_spend.tokens} tokens` +
@@ -507,7 +511,7 @@ export function workflow([id]) {
       a.error && h("div", { class: "banner red", style: "margin-top:8px" }, h("span", { class: "lamp red" }), h("div", { class: "mono" }, a.error)),
       h("div", { class: "transcript" }, (a.messages || []).filter((m) => m.role !== "system").map((m) =>
         h("div", { class: "turn " + m.role }, h("span", { class: "who" }, m.role === "tool" ? "tool result" : m.role),
-          h("pre", {}, text(m).slice(0, 1500))))),
+          m.content && h("pre", {}, m.content.slice(0, 1500)), (m.tool_calls || []).map(call)))),
       speechEl,
       table([
         { label: "Turn", num: true, cell: (c) => c.turn },
@@ -523,6 +527,7 @@ export function workflow([id]) {
   // conversation; anything else has a console, for a list one per item that
   // wrote lately.
   const outputEl = h("div", {});
+  const programEl = h("div", {}); // of a step that ran in a sandbox
   const speechEl = h("div", { class: "transcript" });
   const consoles = new Map();
   const wrote = (st) => [...said.values()].filter((o) => o.step === st.name);
@@ -534,6 +539,12 @@ export function workflow([id]) {
     if (entry && !st.ended_at) {
       consoles.clear();
       return replace(outputEl);
+    }
+    const ran = stepTask && stepTask.id === st.task_id && stepTask.type === "sandbox" && stepTask;
+    if (!ran) replace(programEl);
+    else if (programEl.dataset.task !== ran.id || !programEl.firstChild) {
+      programEl.dataset.task = ran.id;
+      replace(programEl, h("div", { style: "margin-top:14px" }, h("span", { class: "plate" }, "Program"), sandbox.program(ran), ran.sandbox && sandbox.result(ran)));
     }
     const running = lampOf(st.status).live;
     const speech = [];
@@ -566,7 +577,7 @@ export function workflow([id]) {
       }
       // Follow the output's end, unless somebody scrolled up to read.
       const atEnd = c.pre.scrollHeight - c.pre.scrollTop - c.pre.clientHeight < 40;
-      c.pre.textContent = o.text;
+      c.pre.textContent = plain(o.text);
       c.pre.classList.toggle("writing", running);
       if (atEnd) c.pre.scrollTop = c.pre.scrollHeight;
     }
@@ -647,6 +658,7 @@ export function workflow([id]) {
         outputs.length > 0 && h("div", { style: "margin-top:14px" }, h("span", { class: "plate" }, "Outputs"),
           h("div", { class: "outputs", style: "margin-top:8px" }, outputs.map(([k, v]) => h("code", {}, `${k}=${v.length > 600 ? v.slice(0, 600) + "…" : v}`)))),
         st.kind && resultOf(st),
+        programEl,
         outputEl)));
     drawOutput();
   };
@@ -696,11 +708,11 @@ export function workflow([id]) {
     await loadOutput();
   };
 
-  // loadOutput fetches the stored output of a step that ended before we
-  // listened.
+  // loadOutput fetches the task of a step that has ended: for its program, and
+  // for its output if that was before we listened.
   const loadOutput = async () => {
     const st = run.steps.find((x) => x.name === selected);
-    if (!st?.task_id || st.task_id === stepTask?.id || lampOf(st.status).live || wrote(st).length) return;
+    if (!st?.task_id || st.task_id === stepTask?.id || lampOf(st.status).live) return;
     try {
       stepTask = await get("/tasks/" + st.task_id);
       drawOutput();

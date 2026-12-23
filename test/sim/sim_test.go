@@ -170,8 +170,8 @@ func firstDifference(a, b string) string {
 }
 
 func summary(r *Report) string {
-	return fmt.Sprintf("%s; %v in %v; %d faults, %d leaders, %d tasks, %d runs, %d attempts, %d calls (%d late), %d events; digest %s",
-		r.Shape, r.Lasted.Round(time.Second), r.Real.Round(100*time.Millisecond), len(r.Plan.Faults), r.Leaders, r.Tasks, r.Runs, r.Attempts, r.Calls, r.Late, r.Events, r.Digest)
+	return fmt.Sprintf("%s; %v in %v; %d faults, %d leaders, %d tasks, %d runs, %d attempts, %d programs, %d calls (%d late), %d events; digest %s",
+		r.Shape, r.Lasted.Round(time.Second), r.Real.Round(100*time.Millisecond), len(r.Plan.Faults), r.Leaders, r.Tasks, r.Runs, r.Attempts, r.Programs, r.Calls, r.Late, r.Events, r.Digest)
 }
 
 // failure explains what broke, and how to see it again.

@@ -3,6 +3,7 @@
 
 import { api, get, h, toast, poll, shortID, ago } from "./core.js";
 import { page, panel, table, replace, button } from "./views.js";
+import { question } from "./sandbox.js";
 
 // --- approvals waiting for a decision ------------------------------------------------
 
@@ -14,7 +15,7 @@ export function approvals() {
       { label: "Run", cell: (a) => h("a", { class: "mono", href: "#/workflows/" + a.workflow_id }, shortID(a.workflow_id)) },
       { label: "Workflow", cell: (a) => a.workflow },
       { label: "Step", cell: (a) => h("span", { class: "mono" }, a.step) },
-      { label: "Question", cls: "cmd", cell: (a) => a.message },
+      { label: "Question", cell: (a) => question(a.message || "") },
       { label: "Waiting", cell: (a) => h("span", { class: "faint" }, ago(a.since)) },
       { label: "Decides itself", cell: (a) => h("span", { class: "faint" }, a.deadline ? `${ago(a.deadline)} (${a.on_timeout || "reject"})` : "never") },
       { label: "", cell: (a) => h("span", { class: "actions-row" },

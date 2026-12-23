@@ -112,14 +112,3 @@ func TestHTTPTask(t *testing.T) {
 		t.Fatalf("expect_status 404 should accept a 404: %v", err)
 	}
 }
-
-func TestParseBytes(t *testing.T) {
-	for in, want := range map[string]int64{"": 0, "512": 512, "4k": 4096, "256m": 256 << 20, "1g": 1 << 30} {
-		if got, err := parseBytes(in); err != nil || got != want {
-			t.Errorf("parseBytes(%q) = %d, %v; want %d", in, got, err, want)
-		}
-	}
-	if _, err := parseBytes("lots"); err == nil {
-		t.Error("parseBytes accepted garbage")
-	}
-}

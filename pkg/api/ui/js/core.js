@@ -1,7 +1,8 @@
 // Shared pieces: the API client, a DOM builder, formatting, and the mapping
 // from Conductor's statuses to signal lamps.
 //
-// Everything that comes from the API is inserted as text, never as HTML.
+// Everything that comes from the API is inserted as text, never as HTML, and
+// characters that hide or rearrange text are made visible.
 
 const KEY = "conductor.key";
 const NS = "conductor.namespace";
@@ -78,6 +79,15 @@ export async function api(method, path, body) {
 }
 
 export const get = (path) => api("GET", path);
+
+// download saves what the API returns as a file, whatever its type.
+export async function download(path, name) {
+  const res = await fetch("/v1" + path, { headers: headers() });
+  if (!res.ok) throw new APIError(res.status, await res.text());
+  const url = URL.createObjectURL(new Blob([await res.arrayBuffer()], { type: "application/octet-stream" }));
+  h("a", { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
 
 // stream reads a plain-text endpoint as it arrives, calling onChunk with each
 // piece. It resolves when the server ends the response or signal aborts.
@@ -193,8 +203,18 @@ function append(el, children) {
   for (const c of children) {
     if (c === null || c === undefined || c === false) continue;
     if (Array.isArray(c)) append(el, c);
-    else el.append(c instanceof Node ? c : String(c));
+    else el.append(c instanceof Node ? c : plain(String(c)));
   }
+}
+
+// plain makes text show what is in it. Programs and models write much of what
+// is shown here, and could hide a part of it or turn its order around, say in
+// code that a person is asked to approve. Colors for terminals are dropped;
+// a joiner is part of many emoji.
+export function plain(text) {
+  return text.replace(/\r\n/g, "\n").replace(/\x1b\[[0-9;:]*m/g, "")
+    .replace(/(?![\n\t\u200d])[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) =>
+      [...Array(c.length).keys()].map((i) => "\\u" + c.charCodeAt(i).toString(16).padStart(4, "0")).join(""));
 }
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -207,7 +227,7 @@ export function s(tag, attrs, ...children) {
   }
   for (const c of children.flat()) {
     if (c === null || c === undefined || c === false) continue;
-    el.append(c instanceof Node ? c : String(c));
+    el.append(c instanceof Node ? c : plain(String(c)));
   }
   return el;
 }

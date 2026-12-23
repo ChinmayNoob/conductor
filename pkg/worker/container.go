@@ -11,9 +11,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ChinmayNoob/conductor/pkg/workflow"
 )
 
 type containerSpec struct {
@@ -90,11 +91,14 @@ func (d *docker) ensureImage(ctx context.Context, image string) error {
 	if d.do(ctx, http.MethodGet, "/images/"+image+"/json", nil, nil) == nil {
 		return nil
 	}
-	name, tag := image, "latest"
-	if i := strings.LastIndex(image, ":"); i > strings.LastIndex(image, "/") {
-		name, tag = image[:i], image[i+1:]
+	q := url.Values{"fromImage": {image}}
+	if i := strings.LastIndex(image, ":"); strings.Contains(image, "@") {
+		// A digest says it all.
+	} else if i > strings.LastIndex(image, "/") {
+		q = url.Values{"fromImage": {image[:i]}, "tag": {image[i+1:]}}
+	} else {
+		q.Set("tag", "latest")
 	}
-	q := url.Values{"fromImage": {name}, "tag": {tag}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://docker/images/create?"+q.Encode(), nil)
 	if err != nil {
 		return err
@@ -131,9 +135,12 @@ func (d *docker) run(ctx context.Context, taskID string, specJSON []byte, env []
 	if err := json.Unmarshal(specJSON, &spec); err != nil {
 		return "", fmt.Errorf("invalid container spec: %w", err)
 	}
-	memory, err := parseBytes(spec.Memory)
-	if err != nil {
-		return "", err
+	var memory int64
+	if spec.Memory != "" {
+		var err error
+		if memory, err = workflow.ParseSize(spec.Memory); err != nil {
+			return "", fmt.Errorf("container.memory: %w", err)
+		}
 	}
 	network := spec.Network
 	if network == "" {
@@ -148,7 +155,7 @@ func (d *docker) run(ctx context.Context, taskID string, specJSON []byte, env []
 	}
 
 	var created struct{ ID string }
-	err = d.do(runCtx, http.MethodPost, "/containers/create", map[string]any{
+	err := d.do(runCtx, http.MethodPost, "/containers/create", map[string]any{
 		"Image":  spec.Image,
 		"Cmd":    spec.Command,
 		"Env":    env,
@@ -244,29 +251,4 @@ func (d *docker) logs(id string, maxOutput int) string {
 		}
 	}
 	return out.String()
-}
-
-// parseBytes parses sizes like "512", "256k", "256m" or "1g".
-func parseBytes(s string) (int64, error) {
-	if s == "" {
-		return 0, nil
-	}
-	mult := int64(1)
-	switch suffix := strings.ToLower(s[len(s)-1:]); suffix {
-	case "k":
-		mult = 1 << 10
-	case "m":
-		mult = 1 << 20
-	case "g":
-		mult = 1 << 30
-	}
-	num := s
-	if mult > 1 {
-		num = s[:len(s)-1]
-	}
-	n, err := strconv.ParseInt(num, 10, 64)
-	if err != nil || n < 0 {
-		return 0, fmt.Errorf("invalid memory size %q", s)
-	}
-	return n * mult, nil
 }

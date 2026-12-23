@@ -200,6 +200,37 @@ def test_submit_sends_the_type_and_only_what_was_given(make_client: MakeClient) 
     assert second == {"type": "llm", "llm": {"prompt": "Hi"}}
 
 
+def test_a_program_for_a_sandbox_and_its_files(make_client: MakeClient) -> None:
+    ended = {
+        "exit_code": 0,
+        "duration_ms": 12,
+        "files": [{"path": "out/a b.txt", "size": 2}],
+        "limits": {
+            "memory_bytes": 1,
+            "cpus": 0.5,
+            "processes": 8,
+            "disk_bytes": 1,
+            "output_bytes": 1,
+            "timeout_seconds": 90,
+        },
+        "from_a_newer_server": True,
+    }
+    server = Server(
+        httpx.Response(201, json={**TASK, "sandbox": ended}), httpx.Response(200, content=b"\xff\x00")
+    )
+    client = make_client(handler=server)
+    task = client.tasks.submit(sandbox={"code": "print(1)", "timeout": timedelta(seconds=90)})
+    assert json.loads(server.requests[0].content) == {
+        "type": "sandbox",
+        "sandbox": {"code": "print(1)", "timeout": 90},
+    }
+    assert task.sandbox is not None
+    assert (task.sandbox.stopped, task.sandbox.limits and task.sandbox.limits.cpus) == ("", 0.5)
+    assert client.tasks.file("t1", task.sandbox.files[0].path) == b"\xff\x00"
+    assert server.requests[1].url.path == "/v1/tasks/t1/file"
+    assert server.requests[1].url.params["path"] == "out/a b.txt"
+
+
 def test_before_is_sent_with_its_zone(make_client: MakeClient) -> None:
     server = Server(httpx.Response(200, json=[TASK]))
     at = datetime(2026, 12, 22, 10, 0, 0, 5, tzinfo=timezone.utc)

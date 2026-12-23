@@ -65,7 +65,7 @@ func Start(t testing.TB, execute worker.Executor) *Stack {
 	must(t, err)
 	t.Cleanup(client.Close)
 	workerAddr, serveWorker := listen(t)
-	w := worker.NewServer(worker.Options{ID: 7, Address: workerAddr, Slots: 20, Coordinator: client, Execute: execute, Log: log})
+	w := worker.NewServer(worker.Options{ID: 7, Address: workerAddr, Slots: 20, Coordinator: client, Execute: execute, ExecuteProgram: RunProgram, Labels: map[string]string{worker.LabelLLM: "true", worker.LabelSandbox: "true"}, Log: log})
 	serveWorker(func(s *grpc.Server) { grpcapi.RegisterWorkerServiceServer(s, w) })
 	running.Go(func() { w.RunHeartbeats(ctx) })
 

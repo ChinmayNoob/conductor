@@ -112,6 +112,7 @@ func (w *World) check(u *users, wishes []*wish, events []event, defs []definitio
 		}
 		return nil
 	}
+	ranProgram := w.checkPrograms(broken)
 	for _, t := range sortedTasks(tasks) {
 		if tasks[t].kind == workflow.TypeCode {
 			continue // a turn: see checkCode
@@ -124,7 +125,7 @@ func (w *World) check(u *users, wishes []*wish, events []event, defs []definitio
 				broken("result", t.id, "its output is %q, the worker said %q", t.output, x.output)
 			}
 		case "FAILED":
-			if t.retries != t.maxRetries {
+			if t.retries != t.maxRetries && !ranProgram[t.id] {
 				broken("retries", t.id, "failed for good after %d of %d retries", t.retries, t.maxRetries)
 			}
 		}
@@ -316,12 +317,13 @@ func (w *World) checkForks(broken func(rule, subject, format string, args ...any
 	type key struct{ run, step string }
 	type row struct{ status, inherited, outputs, work string }
 	steps := make(map[key]row)
-	for _, r := range w.query(`SELECT s.workflow_id::text, s.name, s.status::text, COALESCE(s.inherited_from::text, ''), COALESCE(t.outputs, s.step_outputs, '{}')::text,
-		(num_nonnulls(s.task_id, s.compensation_task_id) + (SELECT count(*) FROM workflow_step_items i WHERE i.step_id = s.id))::text
-		FROM workflow_steps s LEFT JOIN tasks t ON t.id = s.task_id`) {
+	for _, r := range w.query(`SELECT s.workflow_id::text, s.name, s.status::text, COALESCE(s.inherited_from::text, ''), COALESCE(t.outputs, s.step_outputs,
+			CASE WHEN a.status = 'COMPLETED' THEN jsonb_strip_nulls(jsonb_build_object('answer', a.answer, 'files', a.spec->'workspace')) END, '{}')::text,
+		(num_nonnulls(s.task_id, s.compensation_task_id, s.agent_run_id) + (SELECT count(*) FROM workflow_step_items i WHERE i.step_id = s.id))::text
+		FROM workflow_steps s LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN agent_runs a ON a.id = s.agent_run_id`) {
 		steps[key{r[0], r[1]}] = row{r[2], r[3], r[4], r[5]}
 	}
-	for _, r := range w.query(`SELECT id::text, type, forked_from::text, forked_at FROM workflows WHERE forked_from IS NOT NULL AND type LIKE 'saga-%' ORDER BY id`) {
+	for _, r := range w.query(`SELECT id::text, type, forked_from::text, forked_at FROM workflows WHERE forked_from IS NOT NULL AND (type LIKE 'saga-%' OR type = 'coder') ORDER BY id`) {
 		id, from, at := r[0], r[2], r[3]
 		d := defs[slices.IndexFunc(defs, func(d definition) bool { return d.name == r[1] })]
 		again := make(map[string]bool) // steps come after what they build on

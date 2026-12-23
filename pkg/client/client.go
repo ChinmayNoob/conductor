@@ -185,6 +185,57 @@ type MCPSpec struct {
 	Arguments map[string]any    `json:"arguments,omitempty"`
 }
 
+// SandboxSpec is a program nobody has reviewed and what it may use (type
+// sandbox). It has no network, and sees no environment but the request's Env.
+type SandboxSpec struct {
+	Language  string            `json:"language,omitempty"` // python (default) or shell
+	Code      string            `json:"code"`
+	Files     map[string]string `json:"files,omitempty"`      // text files to start with, by path
+	FilesFrom string            `json:"files_from,omitempty"` // the ID of a sandbox task whose files to start with
+	Image     string            `json:"image,omitempty"`      // default: the workers' CONDUCTOR_SANDBOX_IMAGE
+	Memory    string            `json:"memory,omitempty"`     // default 256m
+	CPUs      float64           `json:"cpus,omitempty"`       // default 1
+	Processes int               `json:"processes,omitempty"`  // default 64
+	Disk      string            `json:"disk,omitempty"`       // default and at most a quarter of the memory
+	MaxOutput string            `json:"max_output,omitempty"` // default 256k
+	Timeout   string            `json:"timeout,omitempty"`    // of the program alone, e.g. "30s"; default 1m
+	GVisor    bool              `json:"gvisor,omitempty"`     // on gVisor, or not at all
+}
+
+// SandboxResult is what became of a sandboxed program. All text in it, names
+// of files included, is the program's own: treat it as hostile.
+type SandboxResult struct {
+	ExitCode   int           `json:"exit_code"`
+	Stopped    string        `json:"stopped,omitempty"` // why it was killed: timeout, memory or output
+	Stdout     string        `json:"stdout,omitempty"`  // the beginning and the end, when it is long
+	Stderr     string        `json:"stderr,omitempty"`
+	Files      []SandboxFile `json:"files,omitempty"`    // what it left; see TaskFile
+	NotKept    []SandboxLeft `json:"not_kept,omitempty"` // what it left that wasn't taken over
+	Limits     SandboxLimits `json:"limits"`
+	Runtime    string        `json:"runtime,omitempty"` // runc, or runsc for gVisor
+	DurationMS int64         `json:"duration_ms"`
+}
+
+type SandboxFile struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+}
+
+type SandboxLeft struct {
+	Path string `json:"path"`
+	Why  string `json:"why"`
+}
+
+// SandboxLimits are the limits a program ran with.
+type SandboxLimits struct {
+	MemoryBytes    int64   `json:"memory_bytes"`
+	CPUs           float64 `json:"cpus"`
+	Processes      int     `json:"processes"`
+	DiskBytes      int64   `json:"disk_bytes"`
+	OutputBytes    int64   `json:"output_bytes"`
+	TimeoutSeconds int     `json:"timeout_seconds"`
+}
+
 // LLMUsage is what an llm task spent, over all its attempts.
 type LLMUsage struct {
 	Model        string  `json:"model,omitempty"`
@@ -194,11 +245,12 @@ type LLMUsage struct {
 }
 
 type TaskRequest struct {
-	Type              string            `json:"type,omitempty"` // shell (default), http, container, k8s, llm, mcp
+	Type              string            `json:"type,omitempty"` // shell (default), http, container, k8s, sandbox, llm, mcp
 	Command           string            `json:"command,omitempty"`
 	HTTP              *HTTPSpec         `json:"http,omitempty"`
 	Container         *ContainerSpec    `json:"container,omitempty"`
 	K8s               *K8sSpec          `json:"k8s,omitempty"`
+	Sandbox           *SandboxSpec      `json:"sandbox,omitempty"`
 	LLM               *LLMSpec          `json:"llm,omitempty"`
 	MCP               *MCPSpec          `json:"mcp,omitempty"`
 	Env               map[string]string `json:"env,omitempty"`
@@ -244,6 +296,7 @@ type Task struct {
 	Attempt        int               `json:"attempt"`
 	TraceID        string            `json:"trace_id,omitempty"` // set when tracing is on
 	LLMUsage       *LLMUsage         `json:"llm_usage,omitempty"`
+	Sandbox        *SandboxResult    `json:"sandbox,omitempty"` // once a sandbox task has ended; not in lists
 	CreatedAt      time.Time         `json:"created_at"`
 
 	// Created is false when SubmitTask matched an existing idempotency key.
@@ -266,6 +319,14 @@ func (c *Client) GetTask(ctx context.Context, id string) (*Task, error) {
 	var t Task
 	_, err := c.do(ctx, http.MethodGet, "/v1/tasks/"+url.PathEscape(id), nil, &t)
 	return &t, err
+}
+
+// TaskFile returns a file that the program of a sandbox task left. The
+// content is up to the program. So is the path: don't write to it as it is.
+func (c *Client) TaskFile(ctx context.Context, id, path string) ([]byte, error) {
+	var content []byte
+	_, err := c.do(ctx, http.MethodGet, "/v1/tasks/"+url.PathEscape(id)+"/file?path="+url.QueryEscape(path), nil, &content)
+	return content, err
 }
 
 type TaskFilter struct {

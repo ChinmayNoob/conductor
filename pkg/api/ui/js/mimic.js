@@ -8,7 +8,7 @@
 // track, in the order in which the function came to them, that is laid as it
 // goes and turns to a new row where the board ends.
 
-import { s, lampOf } from "./core.js";
+import { s, lampOf, plain } from "./core.js";
 
 const W = 176; // section width
 const H = 56;
@@ -244,7 +244,7 @@ function section(st, p, onSelect) {
       bulb.setAttribute("class", `bulb ${lamp.color}${lamp.live ? " live" : ""}`);
       sub.textContent = (agent(now) || label + progress(now)).toUpperCase();
       items.replaceChildren(...(now.items ? bar(p, now.items) : []));
-      said.textContent = lamp.live ? lastWords(words) : "";
+      said.textContent = lamp.live ? lastWords(plain(words)) : "";
       if (moving && now.status !== status && lamp.color) {
         const ring = s("circle", { class: `ring ${lamp.color}`, cx, cy, r: 7 });
         el.append(ring);

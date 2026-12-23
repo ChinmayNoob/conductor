@@ -29,10 +29,17 @@ message TaskRequest {
   string data = 2;               // shell command (type "shell")
   int32 timeout_seconds = 3;
   int32 retry_count = 4;         // current attempt, for logging
-  string type = 5;               // shell, http or container
+  string type = 5;               // shell, http, container, ...
   bytes spec_json = 6;           // type-specific settings
   map<string, string> env = 7;   // extra environment variables
   int32 attempt = 8;             // dispatch number; quote it in status reports
+  repeated File files = 9;       // sandbox tasks: what files_from refers to
+}
+
+// A file of a sandbox. The path is relative to its working directory.
+message File {
+  string path = 1;
+  bytes content = 2;
 }
 
 message TaskResponse {
@@ -135,6 +142,10 @@ message UpdateTaskStatusRequest {
   bool permanent = 8;
   // Language model usage of this attempt (llm tasks).
   LLMUsage llm_usage = 9;
+  // What became of a sandboxed program (JSON), and the files it left. Set
+  // when the program ran, whether it succeeded or not.
+  bytes sandbox_json = 10;
+  repeated File files = 11;
 }
 
 message LLMUsage {

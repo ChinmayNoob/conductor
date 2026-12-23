@@ -85,10 +85,34 @@ sequenceDiagram
     <ul>
       <li><strong>Tools can be shell commands.</strong> The model's arguments arrive as <code>$ARG_&lt;NAME&gt;</code> and <code>$TOOL_ARGS</code>, never spliced into the command, so a model can't inject shell code.</li>
       <li><strong>Or they come from MCP servers.</strong> Give an agent a server under <code>mcp</code> and it can use that server's tools: GitHub, a database, a browser, or Conductor itself. Every call is a durable task like the others, and the server's token stays on the workers. See <a href="{{link:task-types#agent}}">agent</a>.</li>
+      <li><strong>Or the model writes programs.</strong> With <code>run_code</code> it can, see <a href="#run-code">below</a>.</li>
       <li><strong>Limits:</strong> <code>max_turns</code> (default 10), <code>max_tool_calls</code> (50), <code>max_duration</code> (15m), a <code>budget</code>, and per-tool timeouts. Hitting one fails the step, and the run compensates.</li>
       <li><strong>Tested:</strong> the end-to-end suite kills a worker in the middle of an agent's tool call and checks that the agent finishes with each call run once, except the interrupted one.</li>
       <li><strong>You can read along.</strong> Answers are streamed from the model, so the dashboard and <code>conductorctl workflow watch -logs</code> show an agent's words as it writes them and its tools' output as they run, then the whole conversation with each call, its task and its cost. A server that can't stream is asked for the whole answer instead; one that streams without counting tokens gets an estimate of four characters a token, so that budgets still hold.</li>
     </ul>
+
+    <h3 id="run-code">Agents that write code</h3>
+<pre><code>- name: analyse
+  agent:
+    prompt: "${{ inputs.question }} The data is in sales.csv."
+    run_code:                                      # {} for the defaults
+      timeout: 20s
+      memory: 128m
+      files: {sales.csv: "${{ inputs.data }}"}
+- name: report
+  depends_on: [analyse]
+  sandbox:
+    language: shell
+    code: cat report.md
+    files_from: ${{ steps.analyse.outputs.files }}</code></pre>
+    <p>The model gets a tool named <code>run_code</code>. It writes a program, sees what it printed and its errors, and corrects it. Each program runs in a <a href="{{link:task-types#sandbox}}">sandbox</a>, with the limits you set and nothing the model could change.</p>
+    <ul>
+      <li><strong>Files last from call to call</strong>, on whichever worker the next one runs, and through crashes: they are kept in Postgres. Variables and processes don't last. The programs of one turn run one after the other. A program that was stopped leaves no files, so the next one begins with those from before it.</li>
+      <li><strong>The step's output <code>files</code></strong> stands for the files of the last program that ended by itself. It is missing if the model ran none.</li>
+      <li><strong>Everything can be read afterwards:</strong> the dashboard shows each program, what it printed and why it was stopped.</li>
+      <li><strong>If a person should see the code first</strong>, let an <code>llm</code> step write it, ask in an <code>approval</code> step, then run it in a <code>sandbox</code> step: <code>examples/workflows/reviewed_code.yaml</code>. Calls of <code>run_code</code> can't be approved one by one.</li>
+    </ul>
+    <p>Try <code>examples/workflows/code_agent.yaml</code>. Its first program fails on a number written as <code>1,200</code>; the second one doesn't. It also works with the scripted model.</p>
 
     <h2 id="mcp">Conductor as a tool for Claude, Cursor and others</h2>
     <p>The API serves the <a href="https://modelcontextprotocol.io">Model Context Protocol</a> at <code>/mcp</code>, so AI tools can run workflows. Connect one with an API key:</p>

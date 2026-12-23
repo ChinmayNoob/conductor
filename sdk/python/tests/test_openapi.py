@@ -93,6 +93,20 @@ LLM: specs.LLMSpec = {
     "temperature": 0.5,
 }
 MCP: specs.MCPSpec = {"tool": "t", "url": "u", "headers": {"a": "b"}, "command": "c", "arguments": {"a": 1}}
+RUN_CODE: specs.RunCode = {
+    "language": "python",
+    "files": {"a": "b"},
+    "files_from": "f",
+    "image": "i",
+    "memory": "64m",
+    "cpus": 0.5,
+    "processes": 8,
+    "disk": "1m",
+    "max_output": "1k",
+    "timeout": "1s",
+    "gvisor": True,
+}
+SANDBOX: specs.SandboxSpec = {"code": "c", **RUN_CODE}
 TASK: specs.TaskTemplate = {
     "command": "c",
     "http": HTTP,
@@ -100,6 +114,7 @@ TASK: specs.TaskTemplate = {
     "k8s": K8S,
     "llm": LLM,
     "mcp": MCP,
+    "sandbox": SANDBOX,
     "env": {"a": "b"},
     "labels": {"a": "b"},
     "queue": "q",
@@ -150,6 +165,7 @@ def every_step() -> Workflow:
         "k8s": K8S,
         "llm": LLM,
         "mcp": MCP,
+        "sandbox": SANDBOX,
         "env": {"a": "b"},
     }
     wf.shell(
@@ -167,6 +183,21 @@ def every_step() -> Workflow:
     wf.k8s("k8s", **K8S)
     wf.llm("llm", **LLM)
     wf.mcp("mcp", **MCP)
+    wf.sandbox(
+        "sandbox",
+        "c",
+        language="python",
+        files={"a": "b"},
+        files_from="f",
+        image="i",
+        memory="64m",
+        cpus=0.5,
+        processes=8,
+        disk="1m",
+        max_output="1k",
+        program_timeout="1s",
+        gvisor=True,
+    )
     wf.approval("approval", "m", timeout="1s", on_timeout="approve", after="shell")
     wf.signal("signal", "s", timeout="1s")
     tool: specs.AgentTool = {
@@ -189,6 +220,7 @@ def every_step() -> Workflow:
         "p",
         tools=[tool],
         mcp=[server],
+        run_code=RUN_CODE,
         model="m",
         system="s",
         max_tokens=1,
@@ -214,6 +246,7 @@ CALLS: dict[str, Callable[[Any], object]] = {
     "listTaskAttempts": lambda c: c.tasks.attempts("x"),
     "cancelTask": lambda c: c.tasks.cancel("x"),
     "requeueTask": lambda c: c.tasks.requeue("x"),
+    "getTaskFile": lambda c: c.tasks.file("x", "x"),
     "getTaskLogs": lambda c: list(c.tasks.follow_logs("x")),
     "putDefinition": lambda c: c.workflows.apply(every_step()),
     "listDefinitions": lambda c: c.workflows.list(),

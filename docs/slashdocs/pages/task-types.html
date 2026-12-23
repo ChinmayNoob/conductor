@@ -1,11 +1,12 @@
     <h2 id="summary">At a glance</h2>
-    <p>Every step of a workflow, and every task, has a <code>type</code>. Five types run as tasks on workers; three are workflow-only steps that wait or orchestrate.</p>
+    <p>Every step of a workflow, and every task, has a <code>type</code>. Seven types run as tasks on workers; three are workflow-only steps that wait or orchestrate.</p>
     <div class="table-wrap"><table>
       <thead><tr><th>Type</th><th>Runs</th><th>Where</th><th>Outputs</th></tr></thead>
       <tbody>
         <tr><td><a href="#shell"><code>shell</code></a> (default)</td><td>A command with <code>sh -c</code></td><td>Any worker</td><td>Lines written to <code>$CONDUCTOR_OUTPUT</code></td></tr>
         <tr><td><a href="#http"><code>http</code></a></td><td>One HTTP request</td><td>Any worker</td><td><code>status</code>, <code>body</code></td></tr>
         <tr><td><a href="#container"><code>container</code></a></td><td>A Docker container, to completion</td><td>Workers with the Docker socket</td><td>None (output is the container's logs)</td></tr>
+        <tr><td><a href="#sandbox"><code>sandbox</code></a></td><td>Code nobody has reviewed</td><td>Workers with the Docker socket</td><td><code>stdout</code>, <code>files</code>, and lines written to <code>$CONDUCTOR_OUTPUT</code></td></tr>
         <tr><td><a href="#k8s"><code>k8s</code></a></td><td>A Kubernetes pod per attempt</td><td>The Kubernetes task pool</td><td>Lines written to <code>$CONDUCTOR_OUTPUT</code> (4 KB)</td></tr>
         <tr><td><a href="#llm"><code>llm</code></a></td><td>One model call</td><td>Workers with a model configured</td><td><code>text</code>, or the schema's fields</td></tr>
         <tr><td><a href="#approval"><code>approval</code></a> (steps only)</td><td>Nothing: waits for a person</td><td>No worker</td><td><code>comment</code>, <code>decided_by</code></td></tr>
@@ -48,6 +49,37 @@
     cpus: 1.5
     network: none         # bridge (default) or none</code></pre>
     <p>Runs a Docker container to completion on a worker that can reach the Docker daemon (<code>CONDUCTOR_DOCKER_SOCKET</code>), pulling the image if needed, and removes it afterwards, also when cancelled. The task's environment is passed in; the output is the container's logs. Because access to the Docker socket is equivalent to root on the host, such workers are opt-in (<code>docker compose --profile containers</code>). On Kubernetes, use <code>k8s</code> instead.</p>
+
+    <h2 id="sandbox">sandbox</h2>
+<pre><code>- name: compute
+  sandbox:
+    language: python                               # python (default) or shell
+    code: ${{ steps.write.outputs.code }}          # a whole program: from a model, or written here
+    files: {data.csv: "${{ inputs.data }}"}        # text files it finds in its directory
+    files_from: ${{ steps.prepare.outputs.files }} # the files an earlier sandbox left
+    timeout: 30s                                   # the program's own time
+  env: {LIMIT: "${{ inputs.limit }}"}</code></pre>
+    <p>Runs a program that nobody has reviewed, for example one that a model wrote. It has <strong>no network, no secrets and no way to change anything outside</strong>. It runs in a container of its own, which is thrown away: a read-only root, two small directories in memory (<code>/work</code>, where it starts, and <code>/tmp</code>), an unprivileged user without capabilities, and limits it is stopped at:</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Limit</th><th>Default</th><th>Range</th></tr></thead>
+      <tbody>
+        <tr><td><code>timeout</code></td><td>1m</td><td>up to 1h</td></tr>
+        <tr><td><code>memory</code></td><td>256m</td><td>from 64m</td></tr>
+        <tr><td><code>cpus</code></td><td>1</td><td></td></tr>
+        <tr><td><code>processes</code>, threads included</td><td>64</td><td>8 to 4096</td></tr>
+        <tr><td><code>disk</code>, in each directory</td><td>a quarter of the memory</td><td>from 1m, up to that quarter</td></tr>
+        <tr><td><code>max_output</code></td><td>256k</td><td>1k to 1m</td></tr>
+      </tbody>
+    </table></div>
+    <ul>
+      <li><strong>It sees only what you give it:</strong> <code>env</code> and its files. Unlike a shell step, not the run's inputs. In <code>code</code>, an expression is allowed only as the whole program; pass values in <code>env</code> or <code>files</code>.</li>
+      <li><strong>The result</strong> says how the program ended: its exit status, or why it was stopped (<code>timeout</code>, <code>memory</code> or <code>output</code>), what it printed, and the limits it had. The dashboard, <code>conductorctl task get</code> and the API (<code>sandbox</code>) show it. A program that fails or is stopped is not tried again, since it would do the same; trouble with Docker is retried.</li>
+      <li><strong>Files</strong> it leaves in <code>/work</code> are kept with the task, up to 100 files of 2 MB together. Only plain files with harmless names are; links and the like are listed as not kept. The output <code>files</code> stands for them: give it to another sandbox as <code>files_from</code>. Download them in the dashboard, with <code>conductorctl task files ID -d DIR</code>, or from <code>GET /v1/tasks/{id}/file?path=…</code>.</li>
+      <li><strong>The image</strong> is <code>python:3.14-slim</code> unless <code>image</code> or the worker's <code>CONDUCTOR_SANDBOX_IMAGE</code> names another. Nothing can be installed at run time, so build an image with the packages you need. It must have <code>sh</code>, <code>tar</code>, <code>head</code> and <code>timeout</code>, and declare no volumes.</li>
+      <li><strong>All walls or none:</strong> if a worker's Docker can't enforce one of the limits, the task fails and says which.</li>
+      <li><strong>Containers share the host's kernel.</strong> With <code>gvisor: true</code>, the program runs on <a href="https://gvisor.dev">gVisor</a>'s kernel instead, or not at all where that isn't installed. See <a href="{{link:security#sandbox}}">what a sandbox protects against, and what not</a>.</li>
+    </ul>
+    <p>Start a worker for it with <code>docker compose --profile sandbox up -d</code>. Standalone: <code>conductorctl task submit -type sandbox -code program.py -file data.csv -wait</code>. On Kubernetes there is no sandbox yet.</p>
 
     <h2 id="k8s">k8s</h2>
 <pre><code>- name: report

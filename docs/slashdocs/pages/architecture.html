@@ -187,5 +187,6 @@ stateDiagram-v2
       <li><strong>Kubernetes as a home, not a dependency</strong> (ADR 0004): task pods through a small REST client, autoscaling from a SQL function, an operator that only uses the HTTP API.</li>
       <li><strong>Triggers write a run's history</strong> (ADR 0006), and a fork keeps only work that still stands and never undoes the original's.</li>
       <li><strong>A workflow as code is replayed from its journal</strong> (ADR 0007): its processes poll over HTTP, a turn is a task, and a step is two statements and no task.</li>
+      <li><strong>Code nobody has reviewed gets a container with nothing in it</strong> (ADR 0008): it ends with its worker, and its files travel through Postgres.</li>
     </ul>
     <p>The records are in <code>docs/adr</code> in the repository; <code>DEVLOG.md</code> tells the story of each phase with diagrams.</p>

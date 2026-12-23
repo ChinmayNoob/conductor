@@ -96,7 +96,8 @@ func bootWorker(slots int) func(p *process) {
 		h.Write([]byte(p.node.name))
 		srv := worker.NewServer(worker.Options{
 			ID: h.Sum32()%9000 + 1000, Address: p.node.address, Slots: slots, Types: []string{"shell"},
-			MaxOutput: 1 << 16, Coordinator: coord, Execute: w.execute(p), Log: w.logger(p),
+			Labels:    map[string]string{worker.LabelLLM: "true", worker.LabelSandbox: "true"},
+			MaxOutput: 1 << 16, Coordinator: coord, Execute: w.execute(p), ExecuteProgram: w.executeProgram(p), Log: w.logger(p),
 		})
 		handlers := make(map[string]rpcHandler)
 		for _, m := range grpcapi.WorkerService_ServiceDesc.Methods {

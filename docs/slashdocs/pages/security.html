@@ -51,10 +51,23 @@ conductorctl apikey revoke KEY_ID</code></pre>
       <tbody>
         <tr><td><code>shell</code>, <code>http</code></td><td>The worker's unprivileged user (UID 10001 in the image)</td><td>A minimal environment: no cluster token, no database password, no API key; only variables named in <code>CONDUCTOR_WORKER_PASS_ENV</code> pass through. On Kubernetes, a read-only root filesystem except the working directory and <code>/tmp</code>, no capabilities, and no service account token</td></tr>
         <tr><td><code>container</code></td><td>A fresh container per attempt, with memory, CPU and network limits</td><td>The worker that starts it holds the Docker socket, which is root-equivalent on the host: opt-in, and best on hosts that run nothing else</td></tr>
+        <tr><td><code>sandbox</code></td><td>A fresh container per program, user 65534, for code you don't trust</td><td>No network, read-only root, no capabilities, seccomp, limits on everything. The worker holds the Docker socket: let it run only sandboxes (<a href="#sandbox">below</a>)</td></tr>
         <tr><td><code>k8s</code></td><td>A fresh pod per attempt, user 65534, no capabilities, no privilege escalation, RuntimeDefault seccomp</td><td>No service account token unless the task names an allowed account; no service-link variables; nothing may connect to it (NetworkPolicy)</td></tr>
         <tr><td><code>llm</code></td><td>An HTTPS call from the worker</td><td>The provider key stays in the worker's environment, never in definitions, tasks or the database</td></tr>
       </tbody>
     </table></div>
+    <h3 id="sandbox">Code that nobody has reviewed</h3>
+    <p>A <a href="{{link:task-types#sandbox}}">sandbox</a> task and an agent's <code>run_code</code> assume that the program is hostile. It can't read secrets, reach a network, change anything outside, outlive its task, or take more than its limits. The container ends with its worker, within a second. What comes back is treated as hostile too: only plain files with harmless names are kept, they are sent as downloads only, and the dashboard and <code>conductorctl</code> show control and invisible characters as escapes, so that code looks like what it does when you are asked to approve it.</p>
+    <p>What it does <strong>not</strong> protect against:</p>
+    <ul>
+      <li><strong>Holes in the kernel.</strong> Containers share the host's. If strangers can decide what code is run, use gVisor (<code>CONDUCTOR_SANDBOX_GVISOR=true</code>), or give these workers machines of their own.</li>
+      <li><strong>The worker's own power.</strong> It holds the Docker socket, which is as good as root. <code>CONDUCTOR_WORKER_TASK_TYPES=sandbox</code>, as in the Compose profile <code>sandbox</code>, keeps shell tasks away from it.</li>
+      <li><strong>Learning about the host:</strong> its kernel's version, its memory and CPUs, paths of Docker's storage. Timing and other side channels, too.</li>
+      <li><strong>Its results.</strong> A program can print a wrong answer, or instructions for the next model that reads it.</li>
+      <li><strong>Who may submit tasks.</strong> They choose the image and the limits.</li>
+    </ul>
+    <p>The attacks it was tested with, and why it is built this way: <a href="https://github.com/ChinmayNoob/conductor/blob/master/docs/adr/0008-sandbox.md">ADR 0008</a>.</p>
+
     <h3 id="k8s-credentials">Kubernetes credentials</h3>
     <p>Creating pods needs a token, and a shell task runs as its worker's user, so it could read any token its worker has. The Helm chart therefore gives Kubernetes tasks a pool of their own that runs only <code>k8s</code> tasks (no task code), and that pool is the only one with a token: a Role limited to pods and their logs in the task namespace. Every other pool mounts none, and the chart refuses a pool mixing <code>k8s</code> with <code>shell</code> or <code>container</code>. Tasks may name only service accounts listed in <code>kubernetesTasks.serviceAccounts</code>; anyone who can submit tasks gets what those accounts can do, so keep the list short and the accounts narrow.</p>
 

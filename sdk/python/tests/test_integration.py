@@ -108,6 +108,26 @@ def test_following_a_task_and_cancelling_it(client: Any) -> None:
     assert client.tasks.wait(running.id, timeout=20).status == "CANCELLED"
 
 
+@pytest.mark.usefixtures("sandbox_worker")
+def test_a_program_in_a_sandbox(client: Any) -> None:
+    code = """import os, sys
+open("answer.txt", "w").write(open("question.txt").read()[::-1])
+print(sorted(os.environ))
+sys.exit(int(os.environ["CODE"]))"""
+    given: Any = {"code": code, "files": {"question.txt": "24"}, "memory": "128m"}
+    good = client.tasks.wait(client.tasks.submit(sandbox=given, env={"CODE": "0"}).id, timeout=120)
+    assert good.status == "COMPLETED", good.error_message
+    assert "CONDUCTOR_API_KEY" not in good.output
+    assert client.tasks.file(good.id, "answer.txt") == b"42"
+    assert good.sandbox.limits.memory_bytes == 128 << 20
+
+    bad = client.tasks.wait(client.tasks.submit(sandbox=given, env={"CODE": "3"}).id, timeout=120)
+    assert (bad.status, bad.attempt, bad.sandbox.exit_code) == ("FAILED", 1, 3)
+    after: Any = {"language": "shell", "code": "cat answer.txt", "files_from": good.id}
+    then = client.tasks.wait(client.tasks.submit(sandbox=after).id, timeout=120)
+    assert then.outputs["stdout"] == "42"
+
+
 def test_refusals(client: Any, make_client: MakeClient) -> None:
     with pytest.raises(NotFoundError, match="task not found"):
         client.tasks.get(str(uuid.uuid4()))

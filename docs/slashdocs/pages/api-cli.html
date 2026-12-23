@@ -147,11 +147,16 @@ conductorctl task submit -cmd "echo hi" [-env K=V] [-label K=V] [-queue Q] [-pri
                          [-retries N] [-retry-delay S] [-timeout S] [-delay S] [-key K] [-wait]
 conductorctl task submit -type http -url URL [-method POST] [-body JSON] [-header K=V]
 conductorctl task submit -type container -image alpine:3.20 [-- command args...]
+conductorctl task submit -type sandbox -code FILE|- [-language python|shell] [-file [PATH=]FILE]
+                         [-files-from ID] [-image I] [-memory 256m] [-cpu 1] [-processes N] [-disk 64m]
+                         [-max-output 256k] [-time-limit 1m] [-gvisor]
 conductorctl task submit -type k8s -image alpine:3.20 [-cpu 500m] [-memory 256Mi]
                          [-service-account SA] [-- command args...]
 conductorctl task submit -prompt "Summarize: ..." [-model M] [-system S] [-schema JSON]
 conductorctl task get|cancel|requeue ID
 conductorctl task logs ID [-f]
+conductorctl task files ID [-d DIR]          # what a sandboxed program left; -d saves it
+conductorctl task file ID PATH
 conductorctl task attempts ID
 conductorctl task explain ID
 conductorctl task list [-status S] [-queue Q] [-limit N]

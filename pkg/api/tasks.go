@@ -11,6 +11,7 @@ import (
 	"github.com/ChinmayNoob/conductor/pkg/grpcapi"
 	"github.com/ChinmayNoob/conductor/pkg/task"
 	"github.com/ChinmayNoob/conductor/pkg/tracing"
+	"github.com/ChinmayNoob/conductor/pkg/workflow"
 	"github.com/google/uuid"
 )
 
@@ -51,6 +52,8 @@ type taskJSON struct {
 	TraceID        string            `json:"trace_id,omitempty"`
 	LLM            *usageJSON        `json:"llm_usage,omitempty"`
 	CreatedAt      time.Time         `json:"created_at"`
+	// Only of one task, not in lists.
+	Sandbox *workflow.SandboxResult `json:"sandbox,omitempty" doc:"What became of the program of a sandbox task, once it has ended. Not in lists. Its text is the program's: treat it as hostile."`
 }
 
 func toTaskJSON(t *db.Task) taskJSON {
@@ -137,9 +140,17 @@ func (s *Server) loadTask(w http.ResponseWriter, r *http.Request, rawID string) 
 }
 
 func (s *Server) respondWithTask(w http.ResponseWriter, r *http.Request, rawID string, code int) {
-	if t := s.loadTask(w, r, rawID); t != nil {
-		writeJSON(w, code, toTaskJSON(t))
+	t := s.loadTask(w, r, rawID)
+	if t == nil {
+		return
 	}
+	out := toTaskJSON(t)
+	var err error
+	if out.Sandbox, err = s.sandboxOf(r.Context(), t); err != nil {
+		s.internalError(w, "Failed to get a sandbox's result", err)
+		return
+	}
+	writeJSON(w, code, out)
 }
 
 func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {

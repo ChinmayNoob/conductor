@@ -1,0 +1,3 @@
+{
+  "task": "Print the first 20 primes [[mock: {\"json\": {\"about\": \"It prints the first 20 primes.\", \"code\": \"found = []\\nn = 2\\nwhile len(found) < 20:\\n    if all(n % p for p in found):\\n        found.append(n)\\n    n += 1\\nprint(*found)\\n\"}}]]"
+}

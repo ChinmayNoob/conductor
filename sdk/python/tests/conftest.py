@@ -79,7 +79,7 @@ def sandbox_worker() -> None:
     """Skips a test if no worker of the server at CONDUCTOR_URL runs sandboxes."""
     with Client() as client:
         workers = client.request("GET", "/v1/workers")
-    if not any(w["status"] == "ALIVE" and "type.sandbox" in w.get("labels", {}) for w in workers):
+    if not any(w["status"] == "healthy" and "type.sandbox" in w.get("labels", {}) for w in workers):
         pytest.skip("no worker runs sandboxes")
 
 

@@ -1,0 +1,40 @@
+# A model writes a program, a person reads it, and only then it runs, in a
+# sandbox all the same: a reviewer can miss things too.
+#
+#   docker compose --profile sandbox up -d      # a worker that runs sandboxes
+#   conductorctl workflow apply -f examples/workflows/reviewed_code.yaml
+#   conductorctl workflow start reviewed_code -input '{"task":"Print the first 20 primes"}'
+#   conductorctl workflow approve ID review
+#
+# Needs workers with a language model (OPENAI_API_KEY), or the scripted one,
+# with -input "$(cat examples/workflows/reviewed_code.mock.json)".
+name: reviewed_code
+description: Runs a program that a model wrote, once a person has read it.
+inputs:
+  task: {required: true, description: "What the program should do"}
+budget: {max_tokens: 20000}
+steps:
+  - name: write
+    llm:
+      system: You write short Python programs that use only the standard library. They have no network.
+      prompt: ${{ inputs.task }}
+      schema:
+        type: object
+        properties:
+          about: {type: string, description: "What the program does, in one sentence"}
+          code: {type: string, description: "The whole program"}
+        required: [about, code]
+        additionalProperties: false
+  - name: review
+    depends_on: [write]
+    approval:
+      message: |
+        Run this? ${{ steps.write.outputs.about }}
+
+        ${{ steps.write.outputs.code }}
+      timeout: 24h
+  - name: run
+    depends_on: [review]
+    sandbox:
+      code: ${{ steps.write.outputs.code }}
+      timeout: 10s

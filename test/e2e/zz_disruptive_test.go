@@ -244,3 +244,40 @@ func TestWebhookEventSurvivesTheCoordinatorsBeingDown(t *testing.T) {
 		t.Fatalf("run: %s %s", run.Status, run.ErrorMessage)
 	}
 }
+
+// A worker that dies takes its sandboxes along. The program starts again once
+// a worker is back.
+func TestSandboxOfADeadWorker(t *testing.T) {
+	needCompose(t, "it looks at containers")
+	c := newClient(t)
+	needSandbox(t, c)
+	task := submit(t, c, client.TaskRequest{Type: "sandbox", RetryDelaySeconds: 1,
+		Sandbox: &client.SandboxSpec{Code: "import time\nprint('started', flush=True)\ntime.sleep(8)\nprint('done')"}})
+	sandboxes := func() []string {
+		return strings.Fields(docker(t, "ps", "-q", "--filter", "label=conductor.task_id="+task.ID))
+	}
+	deadline := time.Now().Add(time.Minute)
+	for len(sandboxes()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the program didn't start")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	time.Sleep(time.Second)
+
+	victim := strings.TrimSpace(compose(t, "ps", "-q", "container-worker"))
+	docker(t, "kill", victim)
+	killed := time.Now()
+	for len(sandboxes()) > 0 {
+		if time.Since(killed) > 20*time.Second {
+			t.Fatal("the sandbox outlived its worker")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Logf("the sandbox was gone %v after its worker", time.Since(killed).Round(100*time.Millisecond))
+	docker(t, "start", victim)
+	task = waitTask(t, c, task.ID, 3*time.Minute)
+	if task.Status != "COMPLETED" || task.RetryCount != 1 || !strings.Contains(task.Output, "done") {
+		t.Fatalf("task %s with %d retries: %s; want COMPLETED after 1", task.Status, task.RetryCount, task.ErrorMessage)
+	}
+}

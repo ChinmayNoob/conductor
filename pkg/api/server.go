@@ -119,6 +119,7 @@ func (s *Server) routes() []route {
 		{"POST /v1/ai/workflow", anyKey, s.handleAIWorkflow},
 		{"POST /v1/ai/ask", anyKey, s.handleAIAsk},
 		{"GET /v1/tasks/{id}/logs", anyKey, s.handleTaskLogs},
+		{"GET /v1/tasks/{id}/file", anyKey, s.handleTaskFile},
 		{"GET /v1/dead-letter", anyKey, s.handleDeadLetter},
 		{"GET /v1/stats", anyKey, s.handleStats},
 		{"GET /v1/stats/timeline", anyKey, s.handleTimeline},

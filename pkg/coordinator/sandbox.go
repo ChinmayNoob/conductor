@@ -92,7 +92,7 @@ func (s *Server) filesFor(ctx context.Context, t *db.Task) ([]*grpcapi.File, err
 	if err != nil {
 		return nil, err
 	}
-	if run == nil || !from.Status.Terminal() || !readSandbox(run).Ended() {
+	if !readSandbox(run).Ended() {
 		return nil, missing("has no files: its program has not ended by itself")
 	}
 	files, err := s.db.SandboxFiles(ctx, id)

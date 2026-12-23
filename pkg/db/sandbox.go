@@ -13,8 +13,7 @@ import (
 
 // SandboxRun is what became of the program of a sandbox task (migration 0021).
 type SandboxRun struct {
-	Attempt int
-	Result  json.RawMessage // a workflow.SandboxResult
+	Result json.RawMessage // a workflow.SandboxResult
 }
 
 // File is a file that a sandboxed program left.
@@ -50,11 +49,14 @@ func (db *DB) SaveSandboxRun(ctx context.Context, taskID uuid.UUID, attempt int,
 	return nil
 }
 
-// GetSandboxRun returns what became of a task's program, or nil if it hasn't
-// ended or never ran.
+// GetSandboxRun returns what became of a task's program, or nil if the task
+// hasn't ended or its last attempt ran none. What an attempt did before the
+// task was requeued doesn't count.
 func (db *DB) GetSandboxRun(ctx context.Context, taskID uuid.UUID) (*SandboxRun, error) {
 	r := &SandboxRun{}
-	err := db.q.QueryRowContext(ctx, `SELECT attempt, result FROM sandbox_runs WHERE task_id = $1`, taskID).Scan(&r.Attempt, &r.Result)
+	err := db.q.QueryRowContext(ctx,
+		`SELECT r.result FROM sandbox_runs r JOIN tasks t ON t.id = r.task_id AND t.attempt = r.attempt
+		 WHERE r.task_id = $1 AND t.status IN ('COMPLETED', 'FAILED', 'CANCELLED')`, taskID).Scan(&r.Result)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

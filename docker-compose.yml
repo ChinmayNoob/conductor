@@ -3,6 +3,7 @@
 #
 #   docker compose up -d --build --scale worker=3
 #   docker compose --profile containers up -d   # also run container tasks
+#   docker compose --profile sandbox up -d      # also run code nobody has reviewed
 #   docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d   # with mTLS
 #   # Prometheus :9091, Grafana :3000 and, with tracing on, Jaeger :16686
 #   # (PROMETHEUS_PORT, GRAFANA_PORT and JAEGER_PORT change them):
@@ -108,7 +109,7 @@ services:
     deploy:
       replicas: 2
 
-  # Runs `type: container` tasks by talking to the host's Docker. Access to
+  # Runs `type: container` (and sandbox) tasks by talking to the host's Docker. Access to
   # the Docker socket is equivalent to root on the host, so this worker is
   # opt-in: docker compose --profile containers up -d
   container-worker:
@@ -119,6 +120,26 @@ services:
     environment:
       <<: [*cluster-env, *llm-env]
       CONDUCTOR_WORKER_SLOTS: 2
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    stop_grace_period: 30s
+    depends_on:
+      - coordinator
+
+  # Runs only sandbox tasks: code nobody has reviewed, each program in a
+  # container without network, secrets or privileges. It needs the Docker
+  # socket too, but no task of its own gets near it.
+  sandbox-worker:
+    <<: *conductor
+    command: ["worker"]
+    profiles: ["sandbox"]
+    user: root
+    environment:
+      <<: *cluster-env
+      CONDUCTOR_WORKER_SLOTS: 2
+      CONDUCTOR_WORKER_TASK_TYPES: sandbox
+      CONDUCTOR_SANDBOX_IMAGE: ${CONDUCTOR_SANDBOX_IMAGE:-}
+      CONDUCTOR_SANDBOX_GVISOR: ${CONDUCTOR_SANDBOX_GVISOR:-false}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     stop_grace_period: 30s

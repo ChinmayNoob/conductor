@@ -201,6 +201,7 @@ func RunWorker(ctx context.Context, cfg *config.Config) error {
 		MaxOutput:    cfg.MaxOutputBytes,
 		PassEnv:      cfg.Worker.PassEnv,
 		DockerSocket: cfg.Worker.DockerSocket,
+		Sandbox:      worker.SandboxOptions{Image: cfg.Worker.Sandbox.Image, GVisor: cfg.Worker.Sandbox.GVisor},
 		Kube:         kubeOptions(cfg.Worker.K8s),
 		LLM:          provider,
 		LLMPrices:    prices,

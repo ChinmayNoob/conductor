@@ -94,8 +94,15 @@ type Worker struct {
 	TaskTypes []string
 	// PassEnv names worker environment variables that tasks may see.
 	PassEnv      []string
-	DockerSocket string // enables container tasks when Docker answers here
+	DockerSocket string // enables container and sandbox tasks when Docker answers here
+	Sandbox      Sandbox
 	K8s          K8s
+}
+
+// Sandbox configures sandbox tasks.
+type Sandbox struct {
+	Image  string // for programs that name none; empty means the worker's default
+	GVisor bool   // run every program on gVisor, or not at all
 }
 
 // K8s configures Kubernetes tasks (type k8s), which run as pods. Only
@@ -144,6 +151,7 @@ func Load() (*Config, error) {
 			AdvertiseAddr: os.Getenv("CONDUCTOR_WORKER_ADVERTISE_ADDR"),
 			DockerSocket:  env("CONDUCTOR_DOCKER_SOCKET", "/var/run/docker.sock"),
 			PassEnv:       splitList(os.Getenv("CONDUCTOR_WORKER_PASS_ENV")),
+			Sandbox:       Sandbox{Image: os.Getenv("CONDUCTOR_SANDBOX_IMAGE")},
 			K8s: K8s{
 				Namespace:       os.Getenv("CONDUCTOR_K8S_NAMESPACE"),
 				ServiceAccount:  os.Getenv("CONDUCTOR_K8S_SERVICE_ACCOUNT"),
@@ -211,6 +219,8 @@ func Load() (*Config, error) {
 			collect(fmt.Errorf("CONDUCTOR_WORKER_EXCLUSIVE: %q is not one of the worker's labels (CONDUCTOR_WORKER_LABELS)", k))
 		}
 	}
+	c.Worker.Sandbox.GVisor, err = strconv.ParseBool(env("CONDUCTOR_SANDBOX_GVISOR", "false"))
+	collect(wrap("CONDUCTOR_SANDBOX_GVISOR", err))
 	c.Worker.K8s.Enabled, err = strconv.ParseBool(env("CONDUCTOR_K8S_TASKS", "false"))
 	collect(wrap("CONDUCTOR_K8S_TASKS", err))
 

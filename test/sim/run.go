@@ -257,8 +257,12 @@ func number(s string) int {
 func (w *World) story(all bool) []string {
 	var out []string
 	for _, l := range w.trace.sorted() {
+		text := l.String()
+		if all { // to the nanosecond, as in the digest
+			text = fmt.Sprintf("%d  %s", l.at, text)
+		}
 		if all || !l.minor {
-			out = append(out, strings.TrimRight(l.String(), "\n"))
+			out = append(out, strings.TrimRight(text, "\n"))
 		}
 	}
 	return out

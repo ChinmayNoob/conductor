@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ChinmayNoob/conductor/pkg/client"
+	"github.com/ChinmayNoob/conductor/pkg/text"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -30,7 +31,12 @@ Tasks:
   task submit -type k8s -image alpine:3.20 [-cpu 500m] [-memory 256Mi]
               [-service-account SA] [-- command args...]
   task submit -prompt "Summarize: ..." [-model M] [-system S] [-schema JSON]
+  task submit -code main.py [-file data.csv] [-files-from TASK_ID]   Run a program in a
+              sandbox; -code - reads it from stdin. Limits: [-memory 256m] [-cpu 1]
+              [-processes 64] [-disk 64m] [-max-output 256k] [-time-limit 1m] [-gvisor]
   task get|cancel|requeue <id>
+  task files <id> [-d DIR]     What a sandboxed program left; -d saves it to a new directory
+  task file <id> <path>        Print one of these files
   task logs <id> [-f]          Output; -f follows a running task live
   task attempts <id>           Every attempt, with why each failed
   task explain <id>            What went wrong and what to try (needs ai_assist)
@@ -147,7 +153,7 @@ func main() {
 func (a *cli) run(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "version":
-		fmt.Println(version)
+		println(version)
 		return nil
 	case "mcp":
 		return a.mcp(ctx)
@@ -186,6 +192,10 @@ func (a *cli) run(ctx context.Context, args []string) error {
 		return a.taskList(ctx, rest)
 	case "task logs":
 		return a.taskLogs(ctx, rest)
+	case "task files":
+		return a.taskFiles(ctx, rest)
+	case "task file":
+		return a.taskFile(ctx, rest)
 	case "task attempts":
 		return id(func(x string) error { return a.taskAttempts(ctx, x) })
 	case "task explain":
@@ -281,7 +291,7 @@ func (a *cli) run(ctx context.Context, args []string) error {
 
 func (a *cli) done(err error, msg string) error {
 	if err == nil {
-		fmt.Println(msg)
+		println(msg)
 	}
 	return err
 }
@@ -320,15 +330,16 @@ func taskFlags(fs *flag.FlagSet) func() (client.TaskRequest, error) {
 	env, labels, headers := kv{}, kv{}, kv{}
 	var url, method, body, image, cpu, memory, account, prompt, model, system, schema, server, tool, arguments string
 	retries := -1
-	fs.StringVar(&req.Type, "type", "", "shell (default), http, container, k8s, llm or mcp")
+	sandbox := sandboxFlags(fs)
+	fs.StringVar(&req.Type, "type", "", "shell (default), http, container, k8s, sandbox, llm or mcp")
 	fs.StringVar(&req.Command, "cmd", "", "shell command")
 	fs.StringVar(&url, "url", "", "http: URL")
 	fs.StringVar(&method, "method", "", "http: method (default GET)")
 	fs.StringVar(&body, "body", "", "http: request body")
 	fs.Var(headers, "header", "http, mcp: header K=V (repeatable)")
-	fs.StringVar(&image, "image", "", "container, k8s: image")
-	fs.StringVar(&cpu, "cpu", "", "k8s: CPU request and limit, e.g. 500m")
-	fs.StringVar(&memory, "memory", "", "k8s: memory request and limit, e.g. 256Mi")
+	fs.StringVar(&image, "image", "", "container, k8s, sandbox: image")
+	fs.StringVar(&cpu, "cpu", "", "k8s: CPU request and limit, e.g. 500m; sandbox: number of CPUs, e.g. 0.5")
+	fs.StringVar(&memory, "memory", "", "k8s: memory request and limit, e.g. 256Mi; sandbox: limit, e.g. 256m")
 	fs.StringVar(&account, "service-account", "", "k8s: service account (one the workers allow)")
 	fs.StringVar(&prompt, "prompt", "", "llm: the prompt")
 	fs.StringVar(&model, "model", "", "llm: model (default: the workers' CONDUCTOR_LLM_MODEL)")
@@ -356,6 +367,11 @@ func taskFlags(fs *flag.FlagSet) func() (client.TaskRequest, error) {
 			req.Labels = labels
 		}
 		switch {
+		case sandbox.code != "":
+			req.Type = "sandbox"
+			var err error
+			req.Sandbox, err = sandbox.spec(image, cpu, memory)
+			return req, err
 		case url != "":
 			if req.Type == "" {
 				req.Type = "http"
@@ -395,7 +411,7 @@ func taskFlags(fs *flag.FlagSet) func() (client.TaskRequest, error) {
 				}
 			}
 		case req.Command == "":
-			return req, errors.New("one of -cmd, -url, -image, -prompt or -mcp is required")
+			return req, errors.New("one of -cmd, -url, -image, -code, -prompt or -mcp is required")
 		}
 		return req, nil
 	}
@@ -420,7 +436,7 @@ func (a *cli) taskSubmit(ctx context.Context, args []string) error {
 		return err
 	}
 	if !t.Created && a.output == "text" {
-		fmt.Println("(idempotency key matched an existing task)")
+		println("(idempotency key matched an existing task)")
 	}
 	if *wait {
 		t, err = a.c.WaitForTask(ctx, t.ID)
@@ -472,29 +488,32 @@ func (a *cli) printTask(t *client.Task, err error) error {
 	if a.output == "json" {
 		return printJSON(t)
 	}
-	fmt.Printf("ID:       %s\nStatus:   %s\nType:     %s\nQueue:    %s\nCommand:  %s\nPriority: %d\nRetries:  %d/%d\n",
-		t.ID, t.Status, t.Type, t.Queue, t.Command, t.Priority, t.RetryCount, t.MaxRetries)
+	printf("ID:       %s\nStatus:   %s\nType:     %s\nQueue:    %s\nCommand:  %s\nPriority: %d\nRetries:  %d/%d\n",
+		t.ID, t.Status, t.Type, t.Queue, hanging(t.Command), t.Priority, t.RetryCount, t.MaxRetries)
 	if len(t.Labels) > 0 {
-		fmt.Printf("Labels:   %s\n", formatMap(t.Labels))
+		printf("Labels:   %s\n", formatMap(t.Labels))
 	}
 	if t.WorkflowID != "" {
-		fmt.Printf("Workflow: %s\n", t.WorkflowID)
+		printf("Workflow: %s\n", t.WorkflowID)
 	}
 	if t.ErrorMessage != "" {
-		fmt.Printf("Error:    %s\n", t.ErrorMessage)
+		printf("Error:    %s\n", hanging(t.ErrorMessage))
 	}
 	if len(t.Outputs) > 0 {
-		fmt.Printf("Outputs:  %s\n", formatMap(t.Outputs))
+		printf("Outputs:  %s\n", hanging(formatMap(t.Outputs)))
 	}
 	if u := t.LLMUsage; u != nil {
-		fmt.Printf("Model:    %s (%d tokens in, %d out", u.Model, u.InputTokens, u.OutputTokens)
+		printf("Model:    %s (%d tokens in, %d out", u.Model, u.InputTokens, u.OutputTokens)
 		if u.CostUSD > 0 {
-			fmt.Printf(", $%.6f", u.CostUSD)
+			printf(", $%.6f", u.CostUSD)
 		}
-		fmt.Println(")")
+		println(")")
+	}
+	if t.Sandbox != nil {
+		printSandbox(t)
 	}
 	if t.Output != "" {
-		fmt.Printf("Output:\n%s\n", indent(t.Output))
+		printf("Output:\n%s\n", indent(t.Output))
 	}
 	return nil
 }
@@ -541,9 +560,9 @@ func (a *cli) workflowApply(ctx context.Context, args []string) error {
 		return printJSON(d)
 	}
 	if d.Created {
-		fmt.Printf("workflow %s: saved as version %d (%d steps)\n", d.Name, d.Version, d.Steps)
+		printf("workflow %s: saved as version %d (%d steps)\n", d.Name, d.Version, d.Steps)
 	} else {
-		fmt.Printf("workflow %s: unchanged (version %d)\n", d.Name, d.Version)
+		printf("workflow %s: unchanged (version %d)\n", d.Name, d.Version)
 	}
 	return nil
 }
@@ -587,7 +606,7 @@ func (a *cli) workflowShow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Print(string(y))
+	print(string(y))
 	return nil
 }
 
@@ -655,20 +674,20 @@ func (a *cli) workflowWatchCmd(ctx context.Context, args []string) error {
 // with logs, its tasks' output.
 func (a *cli) workflowWatch(ctx context.Context, id string, logs bool) error {
 	last := ""
-	out := lineWriter{w: os.Stdout}
+	out := lineWriter{w: stdout}
 	news := codeNews{}
 	wf, err := a.c.WatchWorkflow(ctx, id, client.WatchOptions{
 		Run: func(wf *client.Workflow) {
 			if wf.Code != nil && a.output == "text" {
 				out.endLine()
 				for _, line := range news.of(wf) {
-					fmt.Printf("[%s] %s\n", time.Now().Format(time.TimeOnly), line)
+					printf("[%s] %s\n", time.Now().Format(time.TimeOnly), line)
 				}
 				return
 			}
 			if snap := workflowSnapshot(wf); a.output == "text" && snap != last {
 				out.endLine()
-				fmt.Printf("[%s] %s\n", time.Now().Format(time.TimeOnly), snap)
+				printf("[%s] %s\n", time.Now().Format(time.TimeOnly), snap)
 				last = snap
 			}
 		},
@@ -683,7 +702,7 @@ func (a *cli) workflowWatch(ctx context.Context, id string, logs bool) error {
 			return err
 		}
 	} else {
-		fmt.Println()
+		println()
 		_ = a.printWorkflow(wf, nil)
 	}
 	if wf.Status != "COMPLETED" {
@@ -767,8 +786,9 @@ func (a *cli) printWorkflow(wf *client.Workflow, err error) error {
 	if wf.Code != nil {
 		return printCode(wf)
 	}
+	printQuestions(wf)
 	if len(wf.Steps) > 0 {
-		fmt.Println()
+		println()
 		tw := table("STEP", "STATUS", "AFTER", "OUTPUTS")
 		for _, s := range wf.Steps {
 			after := strings.Join(s.DependsOn, ",")
@@ -787,9 +807,19 @@ func printRun(wf *client.Workflow) {
 	if wf.Version != nil {
 		v = fmt.Sprintf(" (version %d)", *wf.Version)
 	}
-	fmt.Printf("ID:       %s\nWorkflow: %s%s\nStatus:   %s\nInput:    %s\n", wf.ID, wf.Workflow, v, wf.Status, wf.Input)
+	printf("ID:       %s\nWorkflow: %s%s\nStatus:   %s\nInput:    %s\n", wf.ID, wf.Workflow, v, wf.Status, wf.Input)
 	if wf.ErrorMessage != "" {
-		fmt.Printf("Error:    %s\n", wf.ErrorMessage)
+		printf("Error:    %s\n", hanging(wf.ErrorMessage))
+	}
+}
+
+// printQuestions shows what a run waits for a person to decide, whole: it may
+// be code to be read before it runs.
+func printQuestions(wf *client.Workflow) {
+	for _, s := range wf.Steps {
+		if w := s.Wait; w != nil && w.Waiting && w.Kind == "approval" && s.Status == "RUNNING" {
+			printf("\nStep %s waits for approval:\n%s\n", s.Name, indent(w.Message))
+		}
 	}
 }
 
@@ -849,22 +879,22 @@ func (a *cli) printSchedule(s *client.Schedule, err error) error {
 	if a.output == "json" {
 		return printJSON(s)
 	}
-	fmt.Printf("Name:     %s\nCron:     %s (%s)\nMisfire:  %s\nEnabled:  %v\nTarget:   %s\nNext run: %s\nLast run: %s\n",
+	printf("Name:     %s\nCron:     %s (%s)\nMisfire:  %s\nEnabled:  %v\nTarget:   %s\nNext run: %s\nLast run: %s\n",
 		s.Name, s.Cron, s.Timezone, s.MisfirePolicy, s.Enabled, targetSummary(s.Target),
 		timeOrDash(s.NextRunAt), timeOrDash(s.LastRunAt))
 	if s.LastRunID != "" {
-		fmt.Printf("Last ID:  %s\n", s.LastRunID)
+		printf("Last ID:  %s\n", s.LastRunID)
 	}
 	if s.LastError != "" {
-		fmt.Printf("Error:    %s\n", s.LastError)
+		printf("Error:    %s\n", s.LastError)
 	}
 	for i, t := range s.Upcoming {
 		if i == 0 {
-			fmt.Print("Then:     ")
+			print("Then:     ")
 		} else {
-			fmt.Print("          ")
+			print("          ")
 		}
-		fmt.Println(t.Local().Format(time.DateTime))
+		println(t.Local().Format(time.DateTime))
 	}
 	return nil
 }
@@ -940,7 +970,7 @@ func (a *cli) queueSet(ctx context.Context, args []string) error {
 	if a.output == "json" {
 		return printJSON(q)
 	}
-	fmt.Printf("queue %s: concurrency %s, rate %s per %ds, paused %v\n",
+	printf("queue %s: concurrency %s, rate %s per %ds, paused %v\n",
 		q.Name, intOrDash(q.ConcurrencyLimit), intOrDash(q.RateLimit), q.RatePeriodSeconds, q.Paused)
 	return nil
 }
@@ -970,10 +1000,10 @@ func (a *cli) cluster(ctx context.Context) error {
 		return printJSON(cl)
 	}
 	if cl.Leader != nil {
-		fmt.Printf("Leader: %s (%s), epoch %d, elected %s\n\n", cl.Leader.ID, cl.Leader.Address, cl.Leader.Epoch,
+		printf("Leader: %s (%s), epoch %d, elected %s\n\n", cl.Leader.ID, cl.Leader.Address, cl.Leader.Epoch,
 			timeOrDash(cl.Leader.ElectedAt))
 	} else {
-		fmt.Print("Leader: none elected yet\n\n")
+		print("Leader: none elected yet\n\n")
 	}
 	tw := table("COORDINATOR", "ADDRESS", "ROLE", "STARTED", "LAST SEEN")
 	for _, c := range cl.Coordinators {
@@ -1025,7 +1055,7 @@ func (a *cli) namespaceSave(ctx context.Context, sub string, args []string) erro
 	if a.output == "json" {
 		return printJSON(out)
 	}
-	fmt.Printf("namespace %s: max pending %s, max concurrency %s, ai assist %v\n", out.Name, intOrDash(out.MaxPendingTasks), intOrDash(out.MaxConcurrency), out.AIAssist)
+	printf("namespace %s: max pending %s, max concurrency %s, ai assist %v\n", out.Name, intOrDash(out.MaxPendingTasks), intOrDash(out.MaxConcurrency), out.AIAssist)
 	return nil
 }
 
@@ -1064,7 +1094,7 @@ func (a *cli) apikeyCreate(ctx context.Context, args []string) error {
 	if a.output == "json" {
 		return printJSON(k)
 	}
-	fmt.Printf("Created API key %q for namespace %s (%s)\n\n  %s\n\nStore it now: it won't be shown again.\n",
+	printf("Created API key %q for namespace %s (%s)\n\n  %s\n\nStore it now: it won't be shown again.\n",
 		k.Name, k.Namespace, k.ID, k.Key)
 	return nil
 }
@@ -1088,13 +1118,13 @@ func (a *cli) apikeyList(ctx context.Context) error {
 // --- helpers ---
 
 func table(headers ...string) *tabwriter.Writer {
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, strings.Join(headers, "\t"))
 	return tw
 }
 
 func printJSON(v any) error {
-	enc := json.NewEncoder(os.Stdout)
+	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
 }
@@ -1138,11 +1168,13 @@ func intOrDash(n *int) string {
 }
 
 func truncate(s string, n int) string {
-	s = strings.ReplaceAll(s, "\n", " ")
-	if len(s) <= n {
-		return s
-	}
-	return s[:n-1] + "…"
+	return text.Truncate(strings.NewReplacer("\n", " ", "\t", " ").Replace(s), n, "…")
+}
+
+// hanging keeps the later lines of a value apart from the names of the next
+// ones: whoever wrote the value may have made it look like them.
+func hanging(s string) string {
+	return strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", "\n          ")
 }
 
 func indent(s string) string {
@@ -1157,7 +1189,7 @@ func envOr(key, fallback string) string {
 }
 
 func fail(err error) {
-	fmt.Fprintln(os.Stderr, "error:", err)
+	fmt.Fprintln(&plainWriter{w: os.Stderr}, "error:", err)
 	os.Exit(1)
 }
 
@@ -1169,7 +1201,7 @@ func (a *cli) taskLogs(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("task logs", flag.ExitOnError)
 	follow := fs.Bool("f", false, "follow a running task")
 	_ = fs.Parse(rest)
-	return a.c.TaskLogs(ctx, pos[0], *follow, os.Stdout)
+	return a.c.TaskLogs(ctx, pos[0], *follow, rawUnlessTerminal())
 }
 
 func (a *cli) taskAttempts(ctx context.Context, id string) error {
@@ -1180,7 +1212,7 @@ func (a *cli) taskAttempts(ctx context.Context, id string) error {
 	if a.output == "json" {
 		return printJSON(list)
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "ATTEMPT\tSTATUS\tWORKER\tSTARTED\tTOOK\tERROR")
 	for _, at := range list {
 		worker, started, took := "-", "-", "-"
@@ -1269,9 +1301,9 @@ func (a *cli) workflowSignal(ctx context.Context, args []string) error {
 		return err
 	}
 	if delivered {
-		fmt.Println("Delivered to the step waiting for it.")
+		println("Delivered to the step waiting for it.")
 	} else {
-		fmt.Println("No step waits for it yet; it is kept until one does.")
+		println("No step waits for it yet; it is kept until one does.")
 	}
 	return nil
 }
@@ -1302,12 +1334,12 @@ func (a *cli) taskExplain(ctx context.Context, id string) error {
 	if a.output == "json" {
 		return printJSON(e)
 	}
-	fmt.Printf("%s (%.0f%% sure, from %s)\n", e.Class, e.Confidence*100, e.Source)
+	printf("%s (%.0f%% sure, from %s)\n", e.Class, e.Confidence*100, e.Source)
 	if e.Cause != "" {
-		fmt.Printf("\nLikely cause:\n  %s\n", e.Cause)
+		printf("\nLikely cause:\n  %s\n", e.Cause)
 	}
 	if e.Fix != "" {
-		fmt.Printf("\nWhat to try:\n  %s\n", e.Fix)
+		printf("\nWhat to try:\n  %s\n", e.Fix)
 	}
 	return nil
 }
@@ -1328,38 +1360,38 @@ func (a *cli) aiWorkflow(ctx context.Context, args []string) error {
 	if a.output == "json" {
 		return printJSON(d)
 	}
-	fmt.Print(d.YAML)
+	print(d.YAML)
 	if !d.Valid {
-		fmt.Printf("\nThis draft is not valid, so it cannot be saved:\n%s\n", d.Errors)
+		printf("\nThis draft is not valid, so it cannot be saved:\n%s\n", d.Errors)
 		return errors.New("the assistant's draft is not valid")
 	}
-	fmt.Println("\nDry run (steps on one line start together):")
+	println("\nDry run (steps on one line start together):")
 	for i, wave := range d.Plan {
 		var names []string
 		for _, s := range wave {
 			names = append(names, s.Name+" ("+s.Type+")")
 		}
-		fmt.Printf("  %d. %s\n", i+1, strings.Join(names, ", "))
+		printf("  %d. %s\n", i+1, strings.Join(names, ", "))
 	}
 	for _, w := range d.Warnings {
-		fmt.Println("  warning:", w)
+		println("  warning:", w)
 	}
 	if !*save {
-		fmt.Printf("\nNot saved. Review it, then save with: conductorctl workflow apply -f <file>\n")
+		printf("\nNot saved. Review it, then save with: conductorctl workflow apply -f <file>\n")
 		return nil
 	}
-	fmt.Printf("\nSave %q? [y/N] ", d.Name)
+	printf("\nSave %q? [y/N] ", d.Name)
 	var reply string
 	_, _ = fmt.Scanln(&reply)
 	if r := strings.ToLower(strings.TrimSpace(reply)); r != "y" && r != "yes" {
-		fmt.Println("Not saved.")
+		println("Not saved.")
 		return nil
 	}
 	saved, err := a.c.ApplyDefinition(ctx, []byte(d.YAML))
 	if err != nil {
 		return err
 	}
-	fmt.Printf("workflow %s: saved as version %d\n", saved.Name, saved.Version)
+	printf("workflow %s: saved as version %d\n", saved.Name, saved.Version)
 	return nil
 }
 
@@ -1375,6 +1407,6 @@ func (a *cli) aiAsk(ctx context.Context, args []string) error {
 	if a.output == "json" {
 		return printJSON(ans)
 	}
-	fmt.Println(ans.Answer)
+	println(ans.Answer)
 	return nil
 }

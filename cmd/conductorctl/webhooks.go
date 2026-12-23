@@ -67,16 +67,16 @@ func (a *cli) printWebhook(w *client.Webhook, err error) error {
 	for path, v := range w.Match {
 		events += fmt.Sprintf(", with %s = %s", path, v)
 	}
-	fmt.Printf("Name:     %s\nURL:      %s\nProvider: %s\nEvents:   %s\nWorkflow: %s\nInput:    %s\nEnabled:  %v\n",
+	printf("Name:     %s\nURL:      %s\nProvider: %s\nEvents:   %s\nWorkflow: %s\nInput:    %s\nEnabled:  %v\n",
 		w.Name, a.url+w.Path, w.Provider, events, w.Workflow, w.Input, w.Enabled)
 	if e := w.LastEvent; e != nil {
-		fmt.Printf("Last:     %s %s at %s\n", e.Event, e.Status, e.ReceivedAt.Local().Format(time.DateTime))
+		printf("Last:     %s %s at %s\n", e.Event, e.Status, e.ReceivedAt.Local().Format(time.DateTime))
 	}
 	if w.LastRejectedAt != nil {
-		fmt.Printf("Rejected: %s at %s\n", w.LastRejection, w.LastRejectedAt.Local().Format(time.DateTime))
+		printf("Rejected: %s at %s\n", w.LastRejection, w.LastRejectedAt.Local().Format(time.DateTime))
 	}
 	if w.Secret != "" {
-		fmt.Printf("Secret:   %s\n\nGive the URL and the secret to the sender. The secret is not shown again.\n", w.Secret)
+		printf("Secret:   %s\n\nGive the URL and the secret to the sender. The secret is not shown again.\n", w.Secret)
 	}
 	return nil
 }
@@ -192,7 +192,7 @@ func (a *cli) webhookSend(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s\n%s", resp.Status, out)
+	printf("%s\n%s", resp.Status, out)
 	if resp.StatusCode >= 300 {
 		return errors.New("the event was not accepted")
 	}

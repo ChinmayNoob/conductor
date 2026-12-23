@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -37,10 +36,10 @@ func (a *cli) workflowHistory(ctx context.Context, args []string) error {
 	}
 	switch h.Recording {
 	case "none":
-		fmt.Println("This run has no history: it had finished before Conductor began to record it.")
+		println("This run has no history: it had finished before Conductor began to record it.")
 		return nil
 	case "partial":
-		fmt.Println("This run was already going when Conductor began to record history.")
+		println("This run was already going when Conductor began to record history.")
 	}
 	return printTimeline(h.Entries)
 }
@@ -63,8 +62,8 @@ func printTimeline(entries []client.HistoryEntry) error {
 	}
 	start := entries[0].At
 	now := start
-	fmt.Printf("Started %s\n\n", start.Local().Format(time.DateTime))
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', tabwriter.AlignRight)
+	printf("Started %s\n\n", start.Local().Format(time.DateTime))
+	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', tabwriter.AlignRight)
 	for _, e := range entries {
 		// A time is when the change's transaction began, so of two at once the
 		// later change can have the earlier one. Going back would only confuse.
@@ -139,12 +138,12 @@ func (a *cli) printPast(wf *client.Workflow) error {
 	if a.output == "json" {
 		return printJSON(wf)
 	}
-	fmt.Printf("As of:    #%d, %s\n", wf.AsOf.Seq, wf.AsOf.At.Local().Format(time.DateTime+".000"))
+	printf("As of:    #%d, %s\n", wf.AsOf.Seq, wf.AsOf.At.Local().Format(time.DateTime+".000"))
 	printRun(wf)
 	if wf.Code != nil {
 		return printCode(wf)
 	}
-	fmt.Println()
+	println()
 	tw := table("STEP", "STATUS", "ATTEMPT", "TOOK", "RESULT")
 	for _, s := range wf.Steps {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.Name, stepStatus(&s), attempts(&s), tookUntil(&s, wf.AsOf.At),
@@ -190,10 +189,10 @@ func printLineage(wf *client.Workflow) {
 		if o.Deleted {
 			gone = " (deleted)"
 		}
-		fmt.Printf("Fork of:  %s%s, from step %s\n", o.ID, gone, o.Step)
+		printf("Fork of:  %s%s, from step %s\n", o.ID, gone, o.Step)
 	}
 	for _, f := range wf.Forks {
-		fmt.Printf("Fork:     %s, from step %s, %s\n", f.ID, f.Step, f.Status)
+		printf("Fork:     %s, from step %s, %s\n", f.ID, f.Step, f.Status)
 	}
 }
 

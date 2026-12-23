@@ -175,18 +175,28 @@ func (w *World) checkBusy(broken func(rule, subject, format string, args ...any)
 	defer w.mu.Unlock()
 	var worst question
 	for q, n := range w.asked {
+		if n <= tooOften(q.text) {
+			continue
+		}
 		if m := w.asked[worst]; n > m || n == m && (q.second < worst.second || q.second == worst.second && q.node+q.text < worst.node+worst.text) {
 			worst = q
 		}
 	}
-	if n := w.asked[worst]; n > tooOften {
+	if n := w.asked[worst]; n > 0 {
 		broken("busy", worst.node, "asked %d times within a second: %s (at %s)", n, worst.text, clock(time.Duration(worst.second)*time.Second))
 	}
 }
 
 // tooOften is more often than any node has a reason to repeat a question
-// within a second.
-const tooOften = 40
+// within a second. Every write of a leader begins with its fence, so that one
+// comes once for each of the different things it catches up with after an
+// outage: some 40 times have been seen. A loop asks 100 times and more.
+func tooOften(text string) int {
+	if strings.HasPrefix(text, "SELECT epoch FROM coordinator_leader") {
+		return 80
+	}
+	return 40
+}
 
 // checkSchedule: every minute has exactly one run, whoever led then.
 func (w *World) checkSchedule(broken func(rule, subject, format string, args ...any)) {

@@ -124,6 +124,9 @@ watch:
 			s.log.Error("Fenced: another coordinator became leader")
 			break watch
 		case <-ticker.C:
+			if ctx.Err() != nil {
+				continue // a ping now would break the session before it can hand over the lock
+			}
 			// Only the session decides leadership: if it is gone, Postgres
 			// has released the lock. A slow database is not a lost session,
 			// so allow the ping plenty of time; fencing covers the gap.

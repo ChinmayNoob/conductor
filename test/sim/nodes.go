@@ -221,14 +221,14 @@ func (w *World) exchange(ctx context.Context, p *process, address, message strin
 		// Calls that began together also run out of time together, and those to
 		// one machine all end with it.
 		if err != nil {
-			w.scatter(p, from, n.name, message)
+			w.scatter(p, from, n.name, message, onBehalfOf(ctx))
 		}
 	}()
 	label := message
 	if len(label) > 160 {
 		label = label[:160] + "..."
 	}
-	lost := w.unlucky(from, n.name, message)
+	lost := w.unlucky(from, n.name, message+onBehalfOf(ctx))
 	if lost == 1 {
 		p.tell("-> %s: %s: lost on the way", n.name, label)
 		return errReset
@@ -255,7 +255,7 @@ func (w *World) exchange(ctx context.Context, p *process, address, message strin
 		return errRefused
 	}
 
-	callCtx, hangUp := context.WithCancel(to.ctx)
+	callCtx, hangUp := context.WithCancel(callFor(to.ctx, ctx, from, message))
 	defer func() {
 		if p.isDead() && w.vanished(p.node) {
 			// Nobody tells the other side that the caller's machine is off.

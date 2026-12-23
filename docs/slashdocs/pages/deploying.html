@@ -32,6 +32,7 @@ docker compose up -d --build --scale worker=3</code></pre>
       <tbody>
         <tr><td>(default)</td><td>Postgres (host port 5433), two coordinators, the API (8081), two workers</td></tr>
         <tr><td><code>--profile containers</code></td><td>A worker with the Docker socket, for <code>container</code> tasks. Socket access is root-equivalent on the host</td></tr>
+        <tr><td><code>--profile sandbox</code></td><td>A worker that runs only <a href="{{link:task-types#sandbox}}"><code>sandbox</code></a> tasks. It has the socket too, but no task near it</td></tr>
         <tr><td><code>--profile mock-llm</code></td><td>A scripted model server; set <code>CONDUCTOR_LLM_BASE_URL=http://mock-llm:8090/v1</code></td></tr>
         <tr><td><code>--profile observability</code></td><td>Prometheus (9091), Grafana with a dashboard and alerts (3000), Jaeger (16686)</td></tr>
         <tr><td><code>-f docker-compose.tls.yml</code></td><td>Mutual TLS between components, with certificates from <code>./scripts/gen-dev-certs.sh</code></td></tr>

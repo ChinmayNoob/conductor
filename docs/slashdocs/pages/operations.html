@@ -150,7 +150,9 @@ conductorctl workers           # every worker: address, labels, slots, running, 
         <tr><td><code>CONDUCTOR_WORKER_EXCLUSIVE</code></td><td></td><td>Labels a task must require to run here (a dedicated worker)</td></tr>
         <tr><td><code>CONDUCTOR_WORKER_TASK_TYPES</code></td><td>all it can</td><td>Limit the task types it runs</td></tr>
         <tr><td><code>CONDUCTOR_WORKER_PASS_ENV</code></td><td></td><td>Worker variables tasks may see</td></tr>
-        <tr><td><code>CONDUCTOR_DOCKER_SOCKET</code></td><td><code>/var/run/docker.sock</code></td><td>Enables container tasks when Docker answers there</td></tr>
+        <tr><td><code>CONDUCTOR_DOCKER_SOCKET</code></td><td><code>/var/run/docker.sock</code></td><td>Enables container and sandbox tasks when Docker answers there</td></tr>
+        <tr><td><code>CONDUCTOR_SANDBOX_IMAGE</code></td><td><code>python:3.14-slim</code></td><td>The image of sandboxes that name none</td></tr>
+        <tr><td><code>CONDUCTOR_SANDBOX_GVISOR</code></td><td><code>false</code></td><td>Run every sandbox on gVisor (<code>runsc</code>), or fail</td></tr>
         <tr><td><code>CONDUCTOR_K8S_TASKS</code></td><td><code>false</code></td><td>Run k8s tasks as pods (in a cluster)</td></tr>
         <tr><td><code>CONDUCTOR_K8S_NAMESPACE</code>, <code>_SERVICE_ACCOUNT</code>, <code>_SERVICE_ACCOUNTS</code>, <code>_INSTANCE</code></td><td>the worker's namespace, <code>default</code>, none, <code>conductor</code></td><td>Where task pods run, as which accounts, and which installation they belong to</td></tr>
         <tr><td><code>CONDUCTOR_POD_NAME</code>, <code>CONDUCTOR_POD_UID</code></td><td></td><td>The worker's own pod (downward API), which owns its task pods</td></tr>

@@ -52,7 +52,7 @@ conductorctl workflow watch RUN_ID</code></pre>
         <tr><td><code>ctx.sleep("3 days")</code></td><td>Seconds, a <code>timedelta</code>, or text such as <code>"1h 30m"</code>; up to 5 years</td></tr>
         <tr><td><code>ctx.wait_for_approval(question, timeout=…)</code></td><td>Waits for a person. The answer is true if approved, and has <code>approved</code>, <code>by</code>, <code>comment</code> and <code>timed_out</code></td></tr>
         <tr><td><code>ctx.wait_for_signal(name, timeout=…)</code></td><td>Waits for data from outside and returns it, or <code>None</code> when the time is up</td></tr>
-        <tr><td><code>ctx.task("make report")</code></td><td>Runs a <a href="{{link:task-types}}">task</a> on one of Conductor's workers: a command, a container, a request, a model call. Returns its <code>output</code> and <code>outputs</code>. <code>ctx.start_task</code> doesn't wait</td></tr>
+        <tr><td><code>ctx.task("make report")</code></td><td>Runs a <a href="{{link:task-types}}">task</a> on one of Conductor's workers: a command, a container, a request, a model call, or code nobody has reviewed (<code>sandbox={"code": ...}</code>). Returns its <code>output</code> and <code>outputs</code>. <code>ctx.start_task</code> doesn't wait</td></tr>
         <tr><td><code>ctx.now()</code>, <code>ctx.uuid()</code>, <code>ctx.random</code></td><td>The time, IDs and random numbers that stay the same in replays</td></tr>
         <tr><td><code>ctx.replaying</code></td><td>Whether the next step was done before, for a log line that should come once</td></tr>
       </tbody>

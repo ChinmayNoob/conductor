@@ -107,7 +107,8 @@ shows if that ever goes back to none.
   runs hundreds.
 - It doesn't replace the chaos and end-to-end suites. gRPC's own transport,
   the drivers' sockets, containers, pods and real processes are not in it, and
-  neither are language model and agent tasks or retention, for now. Nor is a
+  neither is retention, for now. Of agents, those that write programs are
+  (ADR 0008), with a model and programs that are made up. Nor is a
   used-up connection pool: `database/sql` gives the next free connection to a
   waiter picked at random, so the pools have no limit here.
 - A change that makes a run depend on chance (map order, a random number that

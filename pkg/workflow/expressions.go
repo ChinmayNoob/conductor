@@ -186,6 +186,7 @@ type TaskSpec struct {
 	K8s        *K8sSpec
 	LLM        *LLMSpec
 	MCP        *MCPSpec
+	Sandbox    *SandboxSpec
 	Wait       *WaitSpec  // approval and signal steps: no task
 	Agent      *AgentSpec // agent steps: a run of model and tool tasks
 	Env        map[string]string
@@ -246,6 +247,9 @@ func (d *Definition) resolve(s *Step, a Action, ownOutputs map[string]string, c 
 		}
 		maps.Copy(env, item)
 	}
+	if a.Kind() == TypeSandbox {
+		env = make(map[string]string, len(a.Env)) // it gets only what it is given
+	}
 	for k, v := range a.Env {
 		r, err := c.Resolve(v)
 		if err != nil {
@@ -262,6 +266,9 @@ func (d *Definition) resolve(s *Step, a Action, ownOutputs map[string]string, c 
 		Timeout:    5 * time.Minute,
 		Priority:   5,
 		Queue:      "default",
+	}
+	if a.Sandbox != nil {
+		spec.Timeout = a.Sandbox.TaskTimeout()
 	}
 	// Workflow defaults, then step options, override the built-in defaults.
 	for _, o := range []Options{d.Defaults, s.Options} {
@@ -355,6 +362,11 @@ func (d *Definition) resolve(s *Step, a Action, ownOutputs map[string]string, c 
 		spec.MCP = &m
 		spec.Command = MCPSummary(&m)
 		spec.Labels = MCPLabels(&m.MCPServer, spec.Labels)
+	case TypeSandbox:
+		if spec.Sandbox, err = c.resolveSandbox(*a.Sandbox); err != nil {
+			return nil, err
+		}
+		spec.Command = SandboxSummary(spec.Sandbox)
 	case TypeApproval:
 		w := &WaitSpec{Kind: TypeApproval, OnTimeout: "reject", Message: "Approve step " + s.Name + "?"}
 		if a.Approval != nil {
@@ -380,6 +392,11 @@ func (d *Definition) resolve(s *Step, a Action, ownOutputs map[string]string, c 
 		}
 		if ag.System, err = c.Resolve(ag.System); err != nil {
 			return nil, fmt.Errorf("agent.system: %w", err)
+		}
+		if ag.RunCode != nil {
+			if ag.RunCode, err = c.resolveRunCode(*ag.RunCode); err != nil {
+				return nil, fmt.Errorf("agent.run_code: %w", err)
+			}
 		}
 		if ag.MaxTurns == 0 {
 			ag.MaxTurns = DefaultAgentTurns

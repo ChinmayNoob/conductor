@@ -24,13 +24,14 @@ var (
 
 // Template describes a task. For a shell task, Command is run with `sh -c`.
 type Template struct {
-	Type              string                  `json:"type,omitempty"` // shell (default), http, container, k8s, llm, mcp
+	Type              string                  `json:"type,omitempty"` // shell (default), http, container, k8s, llm, mcp, sandbox
 	Command           string                  `json:"command,omitempty"`
 	HTTP              *workflow.HTTPSpec      `json:"http,omitempty"`
 	Container         *workflow.ContainerSpec `json:"container,omitempty"`
 	K8s               *workflow.K8sSpec       `json:"k8s,omitempty"`
 	LLM               *workflow.LLMSpec       `json:"llm,omitempty"`
 	MCP               *workflow.MCPSpec       `json:"mcp,omitempty"`
+	Sandbox           *workflow.SandboxSpec   `json:"sandbox,omitempty"`
 	Env               map[string]string       `json:"env,omitempty"`
 	Labels            map[string]string       `json:"labels,omitempty"` // a worker must have all of these
 	Queue             string                  `json:"queue,omitempty"`
@@ -97,8 +98,17 @@ func (t *Template) Validate() error {
 		if t.Command != "" {
 			add("mcp tasks cannot have a command")
 		}
+	case workflow.TypeSandbox:
+		if t.Sandbox == nil {
+			add("sandbox tasks need sandbox.code")
+		} else if err := workflow.ValidateSandbox(t.Sandbox); err != nil {
+			add("%v", err)
+		}
+		if t.Command != "" {
+			add("sandbox tasks take sandbox.code, not command")
+		}
 	default:
-		add("unknown type %q (want shell, http, container, k8s, llm or mcp)", t.Type)
+		add("unknown type %q (want shell, http, container, k8s, llm, mcp or sandbox)", t.Type)
 	}
 	// Each type takes its own settings, and only those.
 	var others []string
@@ -108,7 +118,7 @@ func (t *Template) Validate() error {
 	}{
 		{workflow.TypeHTTP, t.HTTP != nil}, {workflow.TypeContainer, t.Container != nil},
 		{workflow.TypeK8s, t.K8s != nil}, {workflow.TypeLLM, t.LLM != nil},
-		{workflow.TypeMCP, t.MCP != nil},
+		{workflow.TypeMCP, t.MCP != nil}, {workflow.TypeSandbox, t.Sandbox != nil},
 	} {
 		if s.set && s.typ != t.typ() {
 			others = append(others, s.typ)
@@ -144,7 +154,8 @@ func (t *Template) Validate() error {
 }
 
 // NewTask turns a validated template into a task to insert. Unset fields get
-// the defaults: priority 5, 3 retries 60s apart, a 5 minute timeout.
+// the defaults: priority 5, 3 retries 60s apart, a 5 minute timeout (for a
+// sandbox, 2 minutes more than its program gets).
 func (t *Template) NewTask(namespace string) (db.NewTask, error) {
 	if err := t.Validate(); err != nil {
 		return db.NewTask{}, err
@@ -192,6 +203,12 @@ func (t *Template) NewTask(namespace string) (db.NewTask, error) {
 		spec = t.MCP
 		n.Data = workflow.MCPSummary(t.MCP)
 		t.Labels = workflow.MCPLabels(&t.MCP.MCPServer, t.Labels)
+	case workflow.TypeSandbox:
+		spec = t.Sandbox
+		n.Data = workflow.SandboxSummary(t.Sandbox)
+		if t.TimeoutSeconds == 0 {
+			n.TimeoutSeconds = int(t.Sandbox.TaskTimeout().Seconds())
+		}
 	}
 	if spec != nil {
 		b, err := json.Marshal(spec)

@@ -617,6 +617,30 @@ func TestOutOfMemoryIsRemembered(t *testing.T) {
 	s := realSandbox(t)
 	t.Parallel()
 	ctx := context.Background()
+	// Docker loses the event now and then, but not every time.
+	for try := 1; ; try++ {
+		killed, err := killForMemory(ctx, t, s).outOfMemory(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if killed {
+			break
+		}
+		if try == 4 {
+			t.Fatalf("not remembered in %d tries", try)
+		}
+		t.Log("Docker has lost the event")
+	}
+	quiet := &box{docker: s.docker, id: strings.Repeat("0", 64), since: time.Now()}
+	if killed, err := quiet.outOfMemory(ctx); killed || err != nil {
+		t.Errorf("another container: got %v, %v", killed, err)
+	}
+}
+
+// killForMemory returns a container that is gone because its first process
+// used too much memory.
+func killForMemory(ctx context.Context, t *testing.T, s *sandbox) *box {
+	t.Helper()
 	l, _ := (&workflow.SandboxSpec{Memory: "64m"}).Limits()
 	id := uuid.NewString()
 	config := s.container(id, s.opts.Image, "runc", l, time.Minute)
@@ -627,7 +651,7 @@ func TestOutOfMemoryIsRemembered(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.id = created.ID
-	defer b.close()
+	t.Cleanup(b.close)
 	if err := s.docker.do(ctx, http.MethodPost, "/containers/"+b.id+"/start", nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -636,13 +660,7 @@ func TestOutOfMemoryIsRemembered(t *testing.T) {
 			t.Fatal("it doesn't end")
 		}
 	}
-	if killed, err := b.outOfMemory(ctx); !killed || err != nil {
-		t.Errorf("got %v, %v", killed, err)
-	}
-	quiet := &box{docker: s.docker, id: strings.Repeat("0", 64), since: time.Now()}
-	if killed, err := quiet.outOfMemory(ctx); killed || err != nil {
-		t.Errorf("another container: got %v, %v", killed, err)
-	}
+	return b
 }
 
 func TestSandboxImageWithVolumes(t *testing.T) {

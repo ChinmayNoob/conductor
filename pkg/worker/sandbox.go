@@ -611,7 +611,9 @@ func (b *box) outOfMemory(ctx context.Context) (bool, error) {
 	if b.docker.do(ctx, http.MethodGet, "/containers/"+b.id+"/json", nil, &about) == nil && about.State.OOMKilled {
 		return true, nil
 	}
-	// If that ended the container, it is gone, but Docker remembers.
+	// If that ended the container, it is gone, but Docker remembers, as a rule:
+	// now and then the event is lost with the container. Then the task is tried
+	// again, as after any other trouble with Docker.
 	filters, _ := json.Marshal(map[string][]string{"container": {b.id}, "event": {"oom"}})
 	q := url.Values{"filters": {string(filters)}, "since": {strconv.FormatInt(b.since.Unix()-1, 10)}, "until": {strconv.FormatInt(time.Now().Unix()+1, 10)}}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)

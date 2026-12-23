@@ -191,7 +191,12 @@ func NewServer(database *db.DB, opts Options) *Server {
 
 // Run campaigns for leadership and leads whenever elected, until ctx ends.
 func (s *Server) Run(ctx context.Context) {
-	go s.presenceLoop(ctx)
+	go func() {
+		// Not at the same moment, or both reach for the one open connection.
+		if sleep(ctx, loopStagger) {
+			s.presenceLoop(ctx)
+		}
+	}()
 	s.campaign(ctx)
 	s.log.Info("Coordinator stopped")
 }

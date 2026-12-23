@@ -120,6 +120,11 @@ func (s *Server) PollCode(ctx context.Context, req *grpcapi.PollCodeRequest) (*g
 		if next, err := s.db.NextTurnDue(ctx); err == nil && next != nil {
 			check = min(max(*next, 10*time.Millisecond), check)
 		}
+		select {
+		case <-waiter.wake:
+			continue // meanwhile there was news; it counts even if the time is up
+		default:
+		}
 		again := time.NewTimer(check)
 		select {
 		case <-ctx.Done():

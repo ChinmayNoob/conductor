@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"slices"
@@ -24,6 +25,7 @@ type definitionJSON struct {
 	Version     int                       `json:"version"`
 	Description string                    `json:"description,omitempty"`
 	Steps       int                       `json:"steps"`
+	Code        *workflow.CodeSpec        `json:"code,omitempty" doc:"For a workflow that is code: where the function is. It has no steps beforehand."`
 	Inputs      map[string]workflow.Input `json:"inputs,omitempty" doc:"Omitted if the workflow declares none and so accepts any."`
 	Tool        bool                      `json:"tool,omitempty" doc:"Whether AI tools see it as a tool of its own, over MCP."`
 	CreatedAt   time.Time                 `json:"created_at"`
@@ -35,7 +37,7 @@ func toDefinitionJSON(d *db.Definition, full bool) (definitionJSON, error) {
 	if err != nil {
 		return definitionJSON{}, err
 	}
-	out := definitionJSON{Name: d.Name, Version: d.Version, Description: def.Description, Steps: len(def.Steps),
+	out := definitionJSON{Name: d.Name, Version: d.Version, Description: def.Description, Steps: len(def.Steps), Code: def.Code,
 		Inputs: def.Inputs, Tool: def.Tool, CreatedAt: d.CreatedAt}
 	if full {
 		out.Definition = def
@@ -62,6 +64,10 @@ func (s *Server) handleSaveDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stored, created, err := s.db.SaveDefinition(r.Context(), namespace(r), def.Name, spec)
+	if errors.Is(err, db.ErrOldCode) {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
 	if err != nil {
 		s.internalError(w, "Failed to save definition", err)
 		return
@@ -149,6 +155,7 @@ type workflowJSON struct {
 	UpdatedAt       time.Time         `json:"updated_at"`
 	ForkedFrom      *forkOriginJSON   `json:"forked_from,omitempty" doc:"For a run that branched off from another."`
 	Forks           []forkJSON        `json:"forks,omitempty" doc:"The latest runs that branched off from this one. Only told when getting one run."`
+	Code            *codeStateJSON    `json:"code,omitempty" doc:"For a workflow that is code. Only told when getting one run."`
 	AsOf            *asOfJSON         `json:"as_of,omitempty" doc:"Set when this is not the run as it is, but as it was."`
 	Steps           []stepJSON        `json:"steps,omitempty"`
 }
@@ -168,6 +175,13 @@ type stepJSON struct {
 	Agent                  *agentStateJSON   `json:"agent,omitempty" doc:"For an agent step: how far its agent is."`
 	Items                  map[string]int    `json:"items,omitempty" doc:"For a step with for_each: how many of its items have each status."`
 	InheritedFrom          *uuid.UUID        `json:"inherited_from,omitempty" doc:"The run that did the step's work, if a fork took over its result."`
+	// Steps of code.
+	Kind        string          `json:"kind,omitempty" doc:"For a step of a workflow that is code: run, sleep, approval, signal or task."`
+	Call        string          `json:"call,omitempty" doc:"What it does, such as pack(\"box-1\")."`
+	Attempt     int             `json:"attempt,omitempty" doc:"For kind run: how often its function was called."`
+	RetryAt     *time.Time      `json:"retry_at,omitempty" doc:"When a function that failed is called again."`
+	Result      json.RawMessage `json:"result,omitempty" doc:"What the function got back. Omitted if it is larger than 16 KiB."`
+	ResultBytes int             `json:"result_bytes,omitempty"`
 	// Only of a run as it was: the present has the task for these.
 	StartedAt *time.Time        `json:"started_at,omitempty" doc:"Only of a run as it was at a point of its history."`
 	EndedAt   *time.Time        `json:"ended_at,omitempty" doc:"Only of a run as it was at a point of its history."`
@@ -176,7 +190,7 @@ type stepJSON struct {
 
 // waitJSON is what a waiting step waits for, and how it was decided.
 type waitJSON struct {
-	Kind      string     `json:"kind"`              // approval or signal
+	Kind      string     `json:"kind"`              // approval, signal or sleep
 	Message   string     `json:"message,omitempty"` // approval: the question; signal: its name
 	Deadline  *time.Time `json:"deadline,omitempty"`
 	Waiting   bool       `json:"waiting"`
@@ -215,11 +229,15 @@ func toWorkflowJSON(wf *db.Workflow, steps []*db.StepState, items map[uuid.UUID]
 		}
 	}
 	for _, st := range steps {
+		if st.Kind != "" {
+			st.Outputs = nil // they are in the result
+		}
 		out.Steps = append(out.Steps, stepJSON{
 			Name: st.Name, Status: st.Status, DependsOn: deps[st.Name], TaskID: st.TaskID,
 			TaskStatus: st.TaskStatus, Error: st.TaskError, Outputs: st.Outputs,
 			CompensationTaskID: st.CompensationTaskID, CompensationTaskStatus: st.CompensationStatus,
 			Wait: waitOf(st), AgentRunID: st.AgentRunID, Agent: agentOf(st), Items: items[st.ID], InheritedFrom: st.InheritedFrom,
+			Kind: st.Kind, Call: st.Call, Attempt: st.Attempt, RetryAt: st.RetryAt, Result: st.Result, ResultBytes: st.ResultBytes,
 		})
 	}
 	return out
@@ -295,6 +313,9 @@ func (s *Server) loadWorkflow(ctx context.Context, ns string, id uuid.UUID) (*wo
 	out := toWorkflowJSON(wf, steps, items)
 	if spend.Tokens > 0 {
 		out.Spend = &spendJSON{Tokens: spend.Tokens, CostUSD: spend.CostUSD}
+	}
+	if out.Code, err = s.codeState(ctx, wf); err != nil {
+		return nil, err
 	}
 	return &out, s.addLineage(ctx, &out)
 }

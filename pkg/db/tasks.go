@@ -358,6 +358,10 @@ func (db *DB) PickNextTask(ctx context.Context, opts PickOptions) (*Task, error)
 // Limits hold within a batch too: candidates are ranked per queue and per
 // namespace, and only as many as each limit still allows are claimed.
 func (db *DB) PickTasks(ctx context.Context, opts PickOptions, limit int) ([]*Task, error) {
+	return db.pick(ctx, pickQuery, opts, limit)
+}
+
+func (db *DB) pick(ctx context.Context, query string, opts PickOptions, limit int) ([]*Task, error) {
 	if len(opts.Workers) == 0 || limit < 1 {
 		return nil, nil
 	}
@@ -366,7 +370,7 @@ func (db *DB) PickTasks(ctx context.Context, opts PickOptions, limit int) ([]*Ta
 		return nil, err
 	}
 
-	query, args := db.fence(pickQuery, string(workers), limit)
+	query, args := db.fence(query, string(workers), limit)
 	rows, err := db.q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to pick tasks: %w", err)
@@ -828,6 +832,12 @@ func (db *DB) ListOverdueTasks(ctx context.Context, grace time.Duration) ([]Task
 		 WHERE status = 'STARTED'
 		   AND started_at + make_interval(secs => timeout_seconds + $1::float8) < NOW()
 		 ORDER BY id`, grace.Seconds())
+}
+
+// ListStartedTurns returns the turns that a process is said to have.
+func (db *DB) ListStartedTurns(ctx context.Context) ([]TaskAttempt, error) {
+	return db.listAttempts(ctx, "started code",
+		`SELECT id, attempt FROM tasks WHERE status = 'STARTED' AND type = 'code' ORDER BY id`)
 }
 
 func (db *DB) listAttempts(ctx context.Context, what, query string, args ...any) ([]TaskAttempt, error) {

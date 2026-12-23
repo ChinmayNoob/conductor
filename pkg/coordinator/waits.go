@@ -28,11 +28,16 @@ func (s *Server) startWait(ctx context.Context, tx *db.DB, wf *db.Workflow, step
 	if w.Kind != db.WaitSignal {
 		return nil
 	}
-	sig, err := tx.TakeSignal(ctx, wf.ID, w.Signal, step.ID)
+	return takeSignal(ctx, tx, wf.ID, step.ID, w.Signal)
+}
+
+// takeSignal resolves a step that waits for a signal, if it has arrived.
+func takeSignal(ctx context.Context, tx *db.DB, workflowID, stepID uuid.UUID, name string) error {
+	sig, err := tx.TakeSignal(ctx, workflowID, name, stepID)
 	if err != nil || sig == nil {
 		return err
 	}
-	_, err = tx.Decide(ctx, step.ID, db.Decision{Status: "COMPLETED", By: sig.SentBy, Outputs: flatten(sig.Payload)})
+	_, err = tx.Decide(ctx, stepID, db.Decision{Status: "COMPLETED", By: sig.SentBy, Outputs: flatten(sig.Payload)})
 	return err
 }
 
@@ -134,42 +139,87 @@ func (s *Server) SignalWorkflow(ctx context.Context, req *grpcapi.SignalRequest)
 	return &grpcapi.SignalResponse{Delivered: delivered}, nil
 }
 
-// waitTimeoutLoop resolves waiting steps whose deadline has passed.
+// maxWaitSleep is how long the loop below sleeps at most. It is told of waits
+// that begin; this is only a safety net.
+const maxWaitSleep = 2 * time.Second
+
+// waitTimeoutLoop resolves waiting steps whose deadline has passed, and wakes
+// runs of code that want to try a step again.
 func (s *Server) waitTimeoutLoop(ctx context.Context) {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	for rouse(ctx, ticker.C, nil) {
-		expired, err := s.db.ExpiredWaits(ctx, 100)
-		if err != nil {
-			if ctx.Err() == nil {
-				s.log.Warn("Failed to list expired waits", "error", err)
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for rouse(ctx, timer.C, s.wakeWait) {
+		drain(s.wakeWait)
+		pause, wait := 10*time.Millisecond, maxWaitSleep
+		if !s.endWaits(ctx) {
+			pause = time.Second // they are still over: don't try again at once
+		}
+		if next, err := s.db.NextWaitDue(ctx); err == nil && next != nil {
+			wait = min(max(*next, pause), maxWaitSleep)
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
 			}
+		}
+		timer.Reset(wait)
+	}
+}
+
+// endWaits resolves the waits that are over, and reports whether it could.
+func (s *Server) endWaits(ctx context.Context) bool {
+	expired, err := s.db.ExpiredWaits(ctx, 100)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("Failed to list expired waits", "error", err)
+		}
+		return false
+	}
+	ok := true
+	for _, w := range expired {
+		d := db.Decision{Status: "FAILED", By: "timeout"}
+		switch {
+		case w.Kind == db.WaitSleep:
+			d = db.Decision{Status: "COMPLETED"} // that was all it waited for
+		case w.Kind == db.WaitApproval && w.OnTimeout == "approve":
+			d.Status, d.Outputs = "COMPLETED", db.StringMap{"comment": "", "decided_by": "timeout"}
+		case w.Kind == db.WaitApproval:
+			d.Error = "approval timed out"
+		default:
+			d.Error = fmt.Sprintf("no %q signal arrived in time", w.Signal)
+		}
+		err := s.fenced(ctx, func(tx *db.DB) error {
+			_, err := tx.Decide(ctx, w.StepID, d)
+			return err
+		})
+		if err != nil {
+			if ctx.Err() == nil && !errors.Is(err, errNotLeader) {
+				s.log.Warn("Failed to time out a wait", "step", w.Step, "error", err)
+			}
+			ok = false
 			continue
 		}
-		for _, w := range expired {
-			d := db.Decision{Status: "FAILED", By: "timeout"}
-			switch {
-			case w.Kind == db.WaitApproval && w.OnTimeout == "approve":
-				d.Status, d.Outputs = "COMPLETED", db.StringMap{"comment": "", "decided_by": "timeout"}
-			case w.Kind == db.WaitApproval:
-				d.Error = "approval timed out"
-			default:
-				d.Error = fmt.Sprintf("no %q signal arrived in time", w.Signal)
-			}
-			err := s.fenced(ctx, func(tx *db.DB) error {
-				_, err := tx.Decide(ctx, w.StepID, d)
-				return err
-			})
-			if err != nil {
-				if ctx.Err() == nil && !errors.Is(err, errNotLeader) {
-					s.log.Warn("Failed to time out a wait", "step", w.Step, "error", err)
-				}
-				continue
-			}
-			s.log.Info("Wait timed out", "workflow_id", w.WorkflowID, "step", w.Step, "outcome", d.Status)
-			s.reconcile(ctx, w.WorkflowID)
-		}
+		s.log.Info("Wait timed out", "workflow_id", w.WorkflowID, "step", w.Step, "outcome", d.Status)
+		s.reconcile(ctx, w.WorkflowID)
 	}
+
+	var due []uuid.UUID
+	err = s.fenced(ctx, func(tx *db.DB) error {
+		var err error
+		due, err = tx.TakeDueRuns(ctx, 100)
+		return err
+	})
+	if err != nil {
+		if ctx.Err() == nil && !errors.Is(err, errNotLeader) {
+			s.log.Warn("Failed to wake runs", "error", err)
+		}
+		return false
+	}
+	for _, id := range due {
+		s.reconcile(ctx, id)
+	}
+	return ok
 }
 
 // ownWorkflow parses a run ID and checks the run is in the namespace.

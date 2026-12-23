@@ -33,6 +33,7 @@ func (f Fault) String() string {
 		"restart":  "%s is shut down",
 		"replace":  "%s is lost for good; another takes its place",
 		"freeze":   "%s freezes",
+		"stall":    "%s freezes in the middle of a step",
 		"slow":     "%s is very slow",
 		"flaky":    "%s keeps losing connections",
 		"postgres": "%s restarts",
@@ -110,6 +111,14 @@ func makePlan(seed uint64, shape shape) Plan {
 		}
 		p.Faults = append(p.Faults, f)
 	}
+	// Chance hardly ever freezes a process with code just while it does a step,
+	// and for so long that another one gets the run. But that is what fencing
+	// is for, so it is arranged.
+	if r.IntN(2) == 0 {
+		p.Faults = append(p.Faults, Fault{Kind: "stall", Target: "whoever is busy with code",
+			At:  stormBegins + time.Duration(r.Int64N(int64(stormEnds-stormBegins-80*time.Second))).Round(time.Millisecond),
+			For: 32*time.Second + time.Duration(r.Int64N(int64(15*time.Second))).Round(time.Millisecond)})
+	}
 	slices.SortStableFunc(p.Faults, func(a, b Fault) int { return int(a.At - b.At) })
 	for i := range p.Faults {
 		p.Faults[i].N = i + 1
@@ -119,13 +128,15 @@ func makePlan(seed uint64, shape shape) Plan {
 }
 
 func pickTarget(r *rand.Rand, s shape) string {
-	switch n := r.IntN(10); {
+	switch n := r.IntN(12); {
 	case n < 4:
 		return "leader"
 	case n < 5:
 		return fmt.Sprintf("coord-%d", 1+r.IntN(s.coordinators))
 	case n < 9:
 		return fmt.Sprintf("worker-%d", 1+r.IntN(len(s.slots)))
+	case n < 11:
+		return fmt.Sprintf("code-%d", 1+r.IntN(s.code))
 	}
 	return fmt.Sprintf("api-%d", 1+r.IntN(s.apis))
 }
@@ -162,6 +173,11 @@ func (w *World) strike(f Fault) {
 		}
 		return rows[0][0]
 	}
+	if f.Kind == "stall" {
+		if f.Target = w.busyWithCode(20 * time.Second); f.Target == "" {
+			return
+		}
+	}
 	target, other := w.heir(resolve(f.Target)), w.heir(resolve(f.Other))
 	f.Target, f.Other = target, other
 	if target == other {
@@ -192,7 +208,7 @@ func (w *World) strike(f Fault) {
 		p.stop()
 		w.kill(p, false)
 		calm = func() { w.up(n) }
-	case "freeze":
+	case "freeze", "stall":
 		count(w.frozen)
 		thaw := calm
 		calm = func() { thaw(); w.endAbandoned() }

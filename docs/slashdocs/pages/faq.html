@@ -7,7 +7,7 @@
       <dd>No. One binary and Postgres are enough (<code>conductor dev</code>, or one process per component), and Docker Compose runs a highly available stack on one host. Kubernetes adds autoscaling, tasks as pods and GitOps.</dd>
 
       <dt>Which languages can I use?</dt>
-      <dd>Any. Tasks are shell commands, HTTP calls, containers or pods, so your code is whatever those run. Clients use the HTTP API; a Go SDK (<code>pkg/client</code>) and the <code>conductorctl</code> CLI are included.</dd>
+      <dd>Any. Tasks are shell commands, HTTP calls, containers or pods, so your code is whatever those run. Clients use the HTTP API; a Go SDK (<code>pkg/client</code>), a Python SDK and the <code>conductorctl</code> CLI are included. A whole workflow as a function is for <a href="{{link:code}}">Python</a> only, so far.</dd>
 
       <dt>How fast is it?</dt>
       <dd>On a laptop with everything in one Docker VM: about 800 no-op tasks per second drained, around 1,000 submissions per second, about 5 ms from submit to dispatch when idle, and under 10 ms dispatch (p50) at 200 tasks per second. Postgres is the limit; see <a href="{{link:operations#scaling}}">scaling</a>.</dd>
@@ -16,7 +16,7 @@
       <dd>Nothing is dispatched or recorded while it is down. Running tasks keep running, and workers keep trying to report their results for up to an hour. When Postgres returns, coordinators reconnect and re-elect a leader, and the results are recorded. The chaos suite restarts Postgres under load and checks that nothing is lost.</dd>
 
       <dt>Can a workflow branch on a condition, or loop?</dt>
-      <dd>Not today: a workflow is a DAG, and every step runs once its dependencies complete. A step can decide to do nothing (exit 0) based on an earlier step's output, and an <code>agent</code> step loops by design. Conditional steps are a candidate for a future release.</dd>
+      <dd>Yes, if you write it <a href="{{link:code}}">as a Python function</a>. A YAML workflow is a DAG, and every step runs once its dependencies complete; a step can decide to do nothing (exit 0) based on an earlier step's output, and an <code>agent</code> step loops by design.</dd>
 
       <dt>A run failed at its last step. Do I have to start over?</dt>
       <dd>No. Fix the cause and <a href="{{link:workflows#fork}}">fork the run</a> from that step, with a new version of the workflow or other inputs if needed. Steps whose work still stands aren't repeated; those that were compensated are done again.</dd>
@@ -43,10 +43,10 @@
       <thead><tr><th></th><th>Conductor</th><th>Temporal</th><th>Airflow</th><th>River</th><th>Hatchet</th></tr></thead>
       <tbody>
         <tr><td><strong>What it is</strong></td><td>A durable task and workflow service</td><td>A durable execution platform</td><td>A data pipeline orchestrator</td><td>A job queue library for Go</td><td>A task orchestration platform</td></tr>
-        <tr><td><strong>Workflows written as</strong></td><td>YAML DAGs of tasks (commands, HTTP, containers, pods, model calls)</td><td>Code in SDK languages, replayed deterministically</td><td>Python DAGs of operators</td><td>Jobs in Go code</td><td>Code in SDK languages</td></tr>
+        <tr><td><strong>Workflows written as</strong></td><td>YAML DAGs of tasks (commands, HTTP, containers, pods, model calls), or Python functions</td><td>Code in SDK languages, replayed deterministically</td><td>Python DAGs of operators</td><td>Jobs in Go code</td><td>Code in SDK languages</td></tr>
         <tr><td><strong>Runs on</strong></td><td>Postgres only</td><td>Its server cluster plus a database, optionally a search index</td><td>A metadata database plus an executor (often a broker such as Redis or RabbitMQ, or Kubernetes)</td><td>Your application and its Postgres</td><td>Its server plus Postgres</td></tr>
         <tr><td><strong>Strongest at</strong></td><td>Reliable jobs, sagas and AI steps with almost no infrastructure; tasks in any language</td><td>Long-running business logic in code, at very large scale, with a mature ecosystem</td><td>Scheduled batch data pipelines, with many integrations</td><td>Enqueueing jobs in the same transaction as your data, inside a Go app</td><td>Developer-friendly durable tasks from application code</td></tr>
-        <tr><td><strong>Choose it over Conductor when</strong></td><td></td><td>You want workflows as code with replay, signals and queries, and can run its cluster</td><td>Your work is data pipelines with dataset scheduling and lineage</td><td>Your jobs live in one Go service and should commit with its data</td><td>You want to define tasks in application code with its SDKs</td></tr>
+        <tr><td><strong>Choose it over Conductor when</strong></td><td></td><td>You want workflows as code in more languages than Python, with child workflows, queries and runs without an end, and can run its cluster</td><td>Your work is data pipelines with dataset scheduling and lineage</td><td>Your jobs live in one Go service and should commit with its data</td><td>You want to define tasks in application code with its SDKs</td></tr>
       </tbody>
     </table></div>
     <div class="callout ok">
@@ -56,7 +56,7 @@
 
     <h2 id="limits">Known limits</h2>
     <ul>
-      <li>Workflows are DAGs: no conditional steps or loops (agents excepted).</li>
+      <li>YAML workflows are DAGs: no conditional steps or loops (agents excepted). Those need a <a href="{{link:code}}">workflow as code</a>, for which only Python has an SDK.</li>
       <li>Throughput is bounded by one Postgres; the leader does the dispatching, so scaling past a few hundred tasks per second needs a stronger database, not more coordinators.</li>
       <li>Container images are not published yet; build them from the repository.</li>
       <li>The assistant's own model spend doesn't count against namespace budgets, and identical prompts aren't cached.</li>

@@ -53,6 +53,8 @@ type World struct {
 
 	trace trace
 	runs  []*execution // what the tasks did
+	calls []*codeCall  // what the functions of code did
+	late  int          // what they said about turns they had lost
 	asked map[question]int
 }
 
@@ -233,6 +235,7 @@ const (
 // nil once it has arrived, errDead if p died, errTimeout if the way was
 // blocked for longer than patience (0 is forever), or ctx's error.
 func (w *World) travel(ctx context.Context, p *process, from, to, message string, patience time.Duration, m manner) error {
+	message += onBehalfOf(ctx)
 	var giveUp <-chan time.Time
 	ctxDone := ctx.Done()
 	if m == stubborn {
@@ -294,6 +297,22 @@ func (w *World) travel(ctx context.Context, p *process, from, to, message string
 			timedOut = true
 		}
 	}
+}
+
+type callKey struct{}
+
+// callFor returns the context for answering a call. Requests that wait for
+// the same thing go on at the same moment, and then ask the database the same
+// question. Whose call it is for tells them apart.
+func callFor(ctx, caller context.Context, from, message string) context.Context {
+	h := fnv.New64a()
+	fmt.Fprint(h, onBehalfOf(caller), from, message)
+	return context.WithValue(ctx, callKey{}, fmt.Sprintf(" for %x", h.Sum64()))
+}
+
+func onBehalfOf(ctx context.Context) string {
+	s, _ := ctx.Value(callKey{}).(string)
+	return s
 }
 
 // scatter keeps messages that were held up by the same trouble from all going

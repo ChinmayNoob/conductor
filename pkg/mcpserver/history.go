@@ -53,7 +53,7 @@ func (h *handlers) getHistory(ctx context.Context, _ *mcp.CallToolRequest, a his
 }
 
 func wentWrong(event string) bool {
-	return strings.HasSuffix(event, "failed") || event == "task.retrying"
+	return strings.HasSuffix(event, "failed") || strings.HasSuffix(event, ".retrying")
 }
 
 // pastRun is a run as the model sees it, at a moment of its history.
@@ -67,7 +67,7 @@ func pastResult(wf *client.Workflow) *mcp.CallToolResult {
 	// Its sentence is about the present.
 	r.Summary = fmt.Sprintf("As of #%d the run was %s.", wf.AsOf.Seq, strings.ToLower(wf.Status))
 	for _, s := range wf.Steps {
-		if s.Error != "" {
+		if s.Error != "" && wf.Code == nil {
 			r.Steps[s.Name] += fmt.Sprintf(" (attempt %d failed: %s)", lastFailed(&s), s.Error)
 		}
 	}

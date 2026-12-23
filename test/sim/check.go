@@ -5,12 +5,14 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/ChinmayNoob/conductor/pkg/workflow"
 )
 
 // check compares what the database says at the end with what the users were
 // told and what the workers really did. Rules that hold at every moment are
 // triggers in the database (see simChecks); what they found is included.
-func (w *World) check(u *users, wishes []*wish, events []event, defs []definition, late bool) []Violation {
+func (w *World) check(u *users, wishes []*wish, events []event, defs []definition, fns []function, late bool) []Violation {
 	var out []Violation
 	broken := func(rule, subject, format string, args ...any) {
 		out = append(out, Violation{rule, subject, fmt.Sprintf(format, args...)})
@@ -24,14 +26,14 @@ func (w *World) check(u *users, wishes []*wish, events []event, defs []definitio
 	}
 
 	type task struct {
-		id, status, output, key, run string
-		attempt, retries, maxRetries int
+		id, kind, status, output, key, run string
+		attempt, retries, maxRetries       int
 	}
 	tasks := make(map[string]*task)
 	byKey := make(map[string]*task)
 	for _, row := range w.query(`SELECT id::text, status::text, COALESCE(output, ''), COALESCE(idempotency_key, ''), COALESCE(workflow_id::text, ''),
-		attempt, retry_count, max_retries FROM tasks ORDER BY created_at, id`) {
-		t := &task{id: row[0], status: row[1], output: row[2], key: row[3], run: row[4]}
+		attempt, retry_count, max_retries, type FROM tasks ORDER BY created_at, id`) {
+		t := &task{id: row[0], status: row[1], output: row[2], key: row[3], run: row[4], kind: row[8]}
 		t.attempt = number(row[5])
 		t.retries = number(row[6])
 		t.maxRetries = number(row[7])
@@ -53,7 +55,7 @@ func (w *World) check(u *users, wishes []*wish, events []event, defs []definitio
 		isRun := x.isRun()
 		switch {
 		case x.id == "":
-			if late {
+			if late && !x.moot {
 				broken("stuck", x.key, "never accepted")
 			}
 		case isRun && runStatus[x.id] == "":
@@ -111,6 +113,9 @@ func (w *World) check(u *users, wishes []*wish, events []event, defs []definitio
 		return nil
 	}
 	for _, t := range sortedTasks(tasks) {
+		if tasks[t].kind == workflow.TypeCode {
+			continue // a turn: see checkCode
+		}
 		switch t := tasks[t]; t.status {
 		case "COMPLETED":
 			if x := done(t.id); x == nil {
@@ -150,6 +155,7 @@ func (w *World) check(u *users, wishes []*wish, events []event, defs []definitio
 	w.checkSchedule(broken)
 	w.checkSagas(broken, defs, runStatus, func(id string) []*execution { return byTask[id] })
 	w.checkForks(broken, defs)
+	w.checkCode(broken, fns)
 	w.checkHistory(broken)
 	return out
 }
@@ -169,18 +175,28 @@ func (w *World) checkBusy(broken func(rule, subject, format string, args ...any)
 	defer w.mu.Unlock()
 	var worst question
 	for q, n := range w.asked {
+		if n <= tooOften(q.text) {
+			continue
+		}
 		if m := w.asked[worst]; n > m || n == m && (q.second < worst.second || q.second == worst.second && q.node+q.text < worst.node+worst.text) {
 			worst = q
 		}
 	}
-	if n := w.asked[worst]; n > tooOften {
+	if n := w.asked[worst]; n > 0 {
 		broken("busy", worst.node, "asked %d times within a second: %s (at %s)", n, worst.text, clock(time.Duration(worst.second)*time.Second))
 	}
 }
 
 // tooOften is more often than any node has a reason to repeat a question
-// within a second.
-const tooOften = 40
+// within a second. Every write of a leader begins with its fence, so that one
+// comes once for each of the different things it catches up with after an
+// outage: some 40 times have been seen. A loop asks 100 times and more.
+func tooOften(text string) int {
+	if strings.HasPrefix(text, "SELECT epoch FROM coordinator_leader") {
+		return 80
+	}
+	return 40
+}
 
 // checkSchedule: every minute has exactly one run, whoever led then.
 func (w *World) checkSchedule(broken func(rule, subject, format string, args ...any)) {
@@ -305,7 +321,7 @@ func (w *World) checkForks(broken func(rule, subject, format string, args ...any
 		FROM workflow_steps s LEFT JOIN tasks t ON t.id = s.task_id`) {
 		steps[key{r[0], r[1]}] = row{r[2], r[3], r[4], r[5]}
 	}
-	for _, r := range w.query(`SELECT id::text, type, forked_from::text, forked_at FROM workflows WHERE forked_from IS NOT NULL ORDER BY id`) {
+	for _, r := range w.query(`SELECT id::text, type, forked_from::text, forked_at FROM workflows WHERE forked_from IS NOT NULL AND type LIKE 'saga-%' ORDER BY id`) {
 		id, from, at := r[0], r[2], r[3]
 		d := defs[slices.IndexFunc(defs, func(d definition) bool { return d.name == r[1] })]
 		again := make(map[string]bool) // steps come after what they build on

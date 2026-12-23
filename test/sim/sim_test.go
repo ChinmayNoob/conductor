@@ -76,7 +76,7 @@ func TestSimulation(t *testing.T) {
 	var mu sync.Mutex
 	var failed []*Report
 	var lasted time.Duration
-	ran, faults, attempts, leaders, conns := 0, 0, 0, 0, 0
+	ran, faults, attempts, calls, late, leaders, conns := 0, 0, 0, 0, 0, 0, 0
 	var wg sync.WaitGroup
 	for range parallel(dsn) {
 		wg.Go(func() {
@@ -97,6 +97,8 @@ func TestSimulation(t *testing.T) {
 					lasted += r.Lasted
 					faults += len(r.Plan.Faults)
 					attempts += r.Attempts
+					calls += r.Calls
+					late += r.Late
 					leaders += r.Leaders
 					if len(r.Violations) > 0 {
 						failed = append(failed, r)
@@ -107,8 +109,8 @@ func TestSimulation(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	t.Logf("%d seeds: %v of virtual time in %v, %d faults, %d leaders, %d attempts at tasks, %d connections at most, %d seeds failed",
-		ran, lasted.Round(time.Minute), time.Since(began).Round(time.Second), faults, leaders, attempts, conns, len(failed))
+	t.Logf("%d seeds: %v of virtual time in %v, %d faults, %d leaders, %d attempts at tasks, %d calls of steps (%d late writes refused), %d connections at most, %d seeds failed",
+		ran, lasted.Round(time.Minute), time.Since(began).Round(time.Second), faults, leaders, attempts, calls, late, conns, len(failed))
 
 	slices.SortFunc(failed, func(a, b *Report) int { return int(a.Seed) - int(b.Seed) })
 	for i, r := range failed {
@@ -168,8 +170,8 @@ func firstDifference(a, b string) string {
 }
 
 func summary(r *Report) string {
-	return fmt.Sprintf("%s; %v in %v; %d faults, %d leaders, %d tasks, %d runs, %d attempts, %d events; digest %s",
-		r.Shape, r.Lasted.Round(time.Second), r.Real.Round(100*time.Millisecond), len(r.Plan.Faults), r.Leaders, r.Tasks, r.Runs, r.Attempts, r.Events, r.Digest)
+	return fmt.Sprintf("%s; %v in %v; %d faults, %d leaders, %d tasks, %d runs, %d attempts, %d calls (%d late), %d events; digest %s",
+		r.Shape, r.Lasted.Round(time.Second), r.Real.Round(100*time.Millisecond), len(r.Plan.Faults), r.Leaders, r.Tasks, r.Runs, r.Attempts, r.Calls, r.Late, r.Events, r.Digest)
 }
 
 // failure explains what broke, and how to see it again.

@@ -21,6 +21,7 @@ import (
 type shape struct {
 	coordinators, apis int
 	slots              []int // of each worker
+	code               int   // processes with workflows as code
 }
 
 func makeShape(seed uint64) shape {
@@ -29,6 +30,7 @@ func makeShape(seed uint64) shape {
 	for range 2 + r.IntN(3) {
 		s.slots = append(s.slots, 1+r.IntN(4))
 	}
+	s.code = 1 + r.IntN(3)
 	return s
 }
 
@@ -41,7 +43,7 @@ func (s shape) totalSlots() int {
 }
 
 func (s shape) String() string {
-	return fmt.Sprintf("%d coordinators, %d workers with %v slots, %d API servers", s.coordinators, len(s.slots), s.slots, s.apis)
+	return fmt.Sprintf("%d coordinators, %d workers with %v slots, %d API servers, %d processes with code", s.coordinators, len(s.slots), s.slots, s.apis, s.code)
 }
 
 // --- what tasks do ---
@@ -129,9 +131,11 @@ type wish struct {
 	signalAfter  time.Duration
 	forks        *wish // the run to fork, once it has ended
 	forkStep     int   // which of its steps to start anew from, counted round
+	code         bool  // a run of a function
 
 	id        string // once accepted
 	cancelled bool   // the API said it cancelled it
+	moot      bool   // there turned out to be nothing to fork
 }
 
 // definition is a workflow the users run, as they wrote it.
@@ -337,7 +341,7 @@ func (u *users) grant(x *wish, defs []definition) {
 	}
 	body["idempotency_key"] = x.key
 	var steps []step
-	if x.isRun() {
+	if x.isRun() && !x.code {
 		steps = defs[slices.IndexFunc(defs, func(d definition) bool { return d.name == x.workflow() })].steps
 	}
 	path := x.path
@@ -346,7 +350,17 @@ func (u *users) grant(x *wish, defs []definition) {
 		if original == "" {
 			return
 		}
-		body["from_step"] = steps[x.forkStep%len(steps)].name
+		if x.code {
+			var ok bool
+			if body["from_step"], ok = u.someStep(original, x.forkStep); !ok {
+				u.mu.Lock()
+				x.moot = true // it was cancelled before it did anything
+				u.mu.Unlock()
+				return
+			}
+		} else {
+			body["from_step"] = steps[x.forkStep%len(steps)].name
+		}
 		path = "/v1/workflows/" + original + "/fork"
 	}
 	code, m := u.ask(x.method, path, body)
@@ -374,6 +388,9 @@ func (u *users) grant(x *wish, defs []definition) {
 			}
 		})
 	}
+	if x.code {
+		after.Go(func() { u.signalOften(id, max(x.signalAfter, 5*time.Second)) })
+	}
 	if x.cancelAfter > 0 && w.pause(context.Background(), u.p, x.cancelAfter) == nil {
 		code, _ := u.ask("POST", x.path+"/"+id+"/cancel", nil)
 		w.say("users", "asked to cancel %s: %d", id, code)
@@ -382,6 +399,32 @@ func (u *users) grant(x *wish, defs []definition) {
 		u.mu.Unlock()
 	}
 	after.Wait()
+}
+
+// signalOften signals a run of a function until it has ended: nobody knows
+// beforehand how many signals it will wait for.
+func (u *users) signalOften(id string, every time.Duration) {
+	for u.w.pause(context.Background(), u.p, every) == nil {
+		_, m := u.ask("GET", "/v1/workflows/"+id, nil)
+		switch m["status"] {
+		case "RUNNING":
+			u.ask("POST", "/v1/workflows/"+id+"/signals/go", map[string]any{"by": "users"})
+		case "COMPLETED", "FAILED", "CANCELLED", nil:
+			return
+		}
+	}
+}
+
+// someStep names a step of a run of a function, which only the run knows.
+func (u *users) someStep(id string, n int) (string, bool) {
+	_, m := u.ask("GET", "/v1/workflows/"+id, nil)
+	steps, _ := m["steps"].([]any)
+	if len(steps) == 0 {
+		return "", false
+	}
+	step, _ := steps[n%len(steps)].(map[string]any)
+	name, ok := step["name"].(string)
+	return name, ok
 }
 
 // ended waits for a run to end and returns its ID, or nothing if the world

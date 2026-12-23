@@ -176,8 +176,14 @@ func workflowAt(wf *db.Workflow, now []*db.StepState, then *history.Run) workflo
 	past.UpdatedAt = then.At
 	out := toWorkflowJSON(&past, now, nil)
 	out.AsOf = &asOfJSON{Seq: then.Seq, At: then.At}
-	for i := range out.Steps {
-		out.Steps[i] = stepAt(&out.Steps[i], then.Steps[out.Steps[i].Name])
+	steps := out.Steps
+	out.Steps = nil
+	for i := range steps {
+		was := then.Steps[steps[i].Name]
+		if was == nil && steps[i].Kind != "" {
+			continue // the code hadn't come to it: nobody knew of it yet
+		}
+		out.Steps = append(out.Steps, stepAt(&steps[i], was))
 	}
 	return out
 }
@@ -191,8 +197,9 @@ func stepAt(now *stepJSON, then *history.Step) stepJSON {
 	out.StartedAt, out.EndedAt, out.InheritedFrom = then.StartedAt, then.EndedAt, then.InheritedFrom
 	out.Items = then.ItemCounts()
 	if then.HasResult() {
-		out.Outputs = now.Outputs
+		out.Outputs, out.Result, out.ResultBytes = now.Outputs, now.Result, now.ResultBytes
 	}
+	out.Kind, out.Call, out.Attempt, out.RetryAt = now.Kind, now.Call, then.Attempt, then.RetryAt
 	if t := then.Task; t != nil {
 		out.TaskID = &t.ID
 		for _, a := range t.Attempts {

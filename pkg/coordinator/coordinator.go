@@ -82,8 +82,9 @@ type Worker struct {
 	// run here: a dedicated worker.
 	Exclusive map[string]string
 	inFlight  int
-	client    grpcapi.WorkerServiceClient
+	client    grpcapi.WorkerServiceClient // nil for a process with code, which nobody calls (see code.go)
 	conn      grpcapi.Conn
+	recorded  time.Time // when a process with code was last written down
 }
 
 func (w *Worker) available() bool {
@@ -165,6 +166,9 @@ type Server struct {
 	wake        chan struct{}
 	wakeSched   chan struct{}
 	wakeHooks   chan struct{}
+	wakeWait    chan struct{}
+	leading     context.Context // ends when this coordinator stops leading
+	codeWaiters []*codeWaiter   // requests that wait for a turn of code
 }
 
 // NewServer creates a coordinator. Call Run to campaign and, once elected,
@@ -179,6 +183,7 @@ func NewServer(database *db.DB, opts Options) *Server {
 		wake:      make(chan struct{}, 1),
 		wakeSched: make(chan struct{}, 1),
 		wakeHooks: make(chan struct{}, 1),
+		wakeWait:  make(chan struct{}, 1),
 	}
 	s.writer.s = s
 	return s
@@ -186,7 +191,12 @@ func NewServer(database *db.DB, opts Options) *Server {
 
 // Run campaigns for leadership and leads whenever elected, until ctx ends.
 func (s *Server) Run(ctx context.Context) {
-	go s.presenceLoop(ctx)
+	go func() {
+		// Not at the same moment, or both reach for the one open connection.
+		if sleep(ctx, loopStagger) {
+			s.presenceLoop(ctx)
+		}
+	}()
 	s.campaign(ctx)
 	s.log.Info("Coordinator stopped")
 }
@@ -317,8 +327,10 @@ func (s *Server) recoverLostTasks(ctx context.Context) {
 			lost[t.ID] = lostTask{t.Attempt, "no result reported within the task timeout"}
 		}
 	}
+	s.findOrphanedTurns(ctx, lost)
 
 	s.loseTasks(ctx, lost)
+	s.forgetCode(died)
 }
 
 // dispatchLoop hands out tasks whenever something may have become runnable:
@@ -378,6 +390,14 @@ func (s *Server) wakeScheduler() {
 func (s *Server) wakeWebhooks() {
 	select {
 	case s.wakeHooks <- struct{}{}:
+	default:
+	}
+}
+
+// wakeWaits looks again at when the next wait ends.
+func (s *Server) wakeWaits() {
+	select {
+	case s.wakeWait <- struct{}{}:
 	default:
 	}
 }
@@ -760,6 +780,9 @@ func (s *Server) CancelTask(ctx context.Context, req *grpcapi.CancelTaskRequest)
 	if t == nil || t.Namespace != namespaceOf(req.Namespace) {
 		return nil, status.Error(codes.NotFound, "task not found")
 	}
+	if t.Type == workflow.TypeCode {
+		return nil, status.Error(codes.FailedPrecondition, "this task is a turn of a workflow that is code: cancel the run instead")
+	}
 
 	var before *db.Task
 	err = s.fenced(ctx, func(tx *db.DB) error {
@@ -832,7 +855,7 @@ func (s *Server) GetTaskOutput(ctx context.Context, req *grpcapi.TaskOutputReque
 		w = s.workers[d.workerID]
 	}
 	s.mu.RUnlock()
-	if w == nil {
+	if w == nil || w.client == nil {
 		return &grpcapi.TaskOutputResponse{NextOffset: req.Offset}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -849,6 +872,10 @@ func (s *Server) GetTaskOutput(ctx context.Context, req *grpcapi.TaskOutputReque
 func (s *Server) SendHeartbeat(ctx context.Context, req *grpcapi.HeartbeatRequest) (*grpcapi.HeartbeatResponse, error) {
 	s.mu.Lock()
 	worker, exists := s.workers[req.WorkerId]
+	if exists && worker.client == nil {
+		s.mu.Unlock()
+		return nil, status.Error(codes.AlreadyExists, "a process with code has this worker ID")
+	}
 	if !exists || worker.Address != req.Address {
 		conn, err := s.opts.Dial(req.Address)
 		if err != nil {

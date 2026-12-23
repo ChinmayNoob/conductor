@@ -19,7 +19,7 @@ const PLAYED = 150; // steps a long run is played in, at most
 // kindOf says which mark an entry gets on the tape, if any.
 function kindOf(e) {
   if (e.event.endsWith("failed")) return "fail";
-  if (e.event === "task.retrying") return "retry";
+  if (e.event.endsWith(".retrying")) return "retry";
   if (e.event.endsWith("compensating") || e.event.endsWith("compensated")) return "undo";
   return "";
 }

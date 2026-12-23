@@ -29,7 +29,9 @@ export async function open(run, step) {
     h("form", { method: "dialog" },
       h("span", { class: "plate" }, "New run from an old one"),
       h("h2", { id: "fork-title" }, "Fork ", h("span", { class: "mono" }, run.id.slice(0, 8))),
-      h("p", { class: "soft" }, "The step you choose and everything after it run anew. The other steps that had completed keep their results, unless they were undone. This run stays as it is, whatever becomes of the fork."),
+      h("p", { class: "soft" }, run.code
+        ? "The function starts over, and gets the results that this run recorded until it comes to the step you choose. From there on everything is done anew. Results that were undone don't count, nor does what follows them. This run stays as it is, whatever becomes of the fork."
+        : "The step you choose and everything after it run anew. The other steps that had completed keep their results, unless they were undone. This run stays as it is, whatever becomes of the fork."),
       h("div", { class: "sheet-fields" },
         h("label", { for: "fork-from" }, "From step"), from,
         h("label", { for: "fork-version" }, "Definition"), version,

@@ -3,6 +3,10 @@
 // track. A route lights green as steps complete and red where it stopped;
 // compensation runs back along the route as a moving violet line. While a step
 // runs, the last words it wrote pass by under its section.
+//
+// A workflow that is code has no graph beforehand. Its steps are one line of
+// track, in the order in which the function came to them, that is laid as it
+// goes and turns to a new row where the board ends.
 
 import { s, lampOf } from "./core.js";
 
@@ -11,6 +15,25 @@ const H = 56;
 const COL = 92; // gap between columns
 const ROW = 26; // gap between rows, with room for a line of output
 const PAD = 14;
+
+const LINE = { gap: 44, row: 50, pad: 24, shown: 60, block: 20 };
+
+// layoutLine places the steps of a function in rows of so many columns.
+function layoutLine(steps, columns) {
+  const pos = new Map(steps.map((st, i) => [st.name, {
+    x: LINE.pad + (i % columns) * (W + LINE.gap),
+    y: PAD + Math.floor(i / columns) * (H + LINE.row),
+  }]));
+  const rows = Math.ceil(steps.length / columns);
+  return { pos, width: LINE.pad * 2 + columns * W + (columns - 1) * LINE.gap, height: PAD * 2 + 8 + rows * H + (rows - 1) * LINE.row };
+}
+
+// lastOf is the part of a long line that is drawn. It moves on by a block of
+// steps at a time, so that the board isn't laid anew with each of them.
+export function lastOf(steps) {
+  const over = steps.length - LINE.shown;
+  return over > 0 ? steps.slice(Math.ceil(over / LINE.block) * LINE.block) : steps;
+}
 
 // layout places each step in a column by its dependency depth, keeping
 // definition order within a column.
@@ -55,6 +78,10 @@ function trackPath(a, b) {
   const x2 = b.x;
   const y2 = b.y + H / 2;
   if (y1 === y2) return `M${x1} ${y1} H${x2}`;
+  if (x2 <= x1) { // on to the next row of a line
+    const between = a.y + H + LINE.row - 16;
+    return `M${x1} ${y1} H${x1 + 14} V${between} H${x2 - 14} V${y2} H${x2}`;
+  }
   const room = x2 - x1 - 36;
   const run = Math.min(Math.abs(y2 - y1), room);
   const xb = x2 - 18;
@@ -69,16 +96,23 @@ const UNDOING = new Set(["COMPENSATING", "COMPENSATED", "COMPENSATION_FAILED"]);
 // from one state to the next and the focus stays where it is. selected names
 // the highlighted step; words gives a running step's latest output, for the
 // line under it. onSelect is called with a step's name when its section is
-// clicked or activated.
+// clicked or activated. With line, the steps are those of a function.
 export function create(onSelect) {
-  const el = s("svg", { role: "group", "aria-label": "Workflow steps" });
+  const rails = s("g", {});
+  const boxes = s("g", {});
+  const el = s("svg", { role: "group", "aria-label": "Workflow steps" }, rails, boxes);
   let shape = null; // the steps and tracks el was drawn for
+  let names = []; // of the line that is drawn
   let sections = new Map();
   let tracks = [];
 
+  const size = ({ width, height }) => {
+    for (const [k, v] of Object.entries({ width, height, viewBox: `0 0 ${width} ${height}` })) el.setAttribute(k, v);
+  };
+
   const draw = (steps) => {
     const { pos, width, height } = layout(steps);
-    for (const [k, v] of Object.entries({ width, height, viewBox: `0 0 ${width} ${height}` })) el.setAttribute(k, v);
+    size({ width, height });
     tracks = [];
     sections = new Map(steps.map((st) => [st.name, section(st, pos.get(st.name), onSelect)]));
     for (const st of steps) {
@@ -86,17 +120,56 @@ export function create(onSelect) {
         if (pos.has(dep)) tracks.push(track(dep, st.name, trackPath(pos.get(dep), pos.get(st.name))));
       }
     }
-    el.replaceChildren(...tracks.map((t) => t.el), ...[...sections.values()].map((x) => x.el));
+    rails.replaceChildren(...tracks.map((t) => t.el));
+    boxes.replaceChildren(...[...sections.values()].map((x) => x.el));
   };
 
-  const update = (steps, selected, words = () => "") => {
-    const now = JSON.stringify(steps.map((st) => [st.name, st.depends_on]));
-    const fresh = now !== shape;
-    if (fresh) draw(steps);
-    shape = now;
+  // extend lays the line on to the steps that are new. Only if what is there
+  // isn't its beginning, as when somebody goes back in time, it starts over.
+  const extend = (steps, columns) => {
+    const goesOn = shape === "line " + columns && names.length <= steps.length && names.every((name, i) => name === steps[i].name);
+    if (!goesOn) {
+      names = [];
+      sections = new Map();
+      tracks = [];
+      rails.replaceChildren();
+      boxes.replaceChildren();
+    }
+    shape = "line " + columns;
+    const { pos, width, height } = layoutLine(steps, columns);
+    size({ width, height });
+    for (const st of steps.slice(names.length)) {
+      const before = names[names.length - 1];
+      const box = section(st, pos.get(st.name), onSelect);
+      sections.set(st.name, box);
+      boxes.append(box.el);
+      names.push(st.name);
+      if (!before) continue;
+      const rail = track(before, st.name, trackPath(pos.get(before), pos.get(st.name)));
+      tracks.push(rail);
+      rails.append(rail.el);
+      if (goesOn) {
+        box.el.classList.add("laid");
+        rail.el.getBoundingClientRect(); // so that the route is seen to grow
+      }
+    }
+    return goesOn;
+  };
+
+  const update = (steps, selected, words = () => "", line = false) => {
+    let moving = true;
+    if (line) {
+      const room = (el.parentElement?.clientWidth || 1000) - LINE.pad * 2 + LINE.gap;
+      moving = extend(steps, Math.max(1, Math.floor(room / (W + LINE.gap))));
+    } else {
+      const now = JSON.stringify(steps.map((st) => [st.name, st.depends_on]));
+      moving = now === shape;
+      if (!moving) draw(steps);
+      shape = now;
+    }
     const byName = new Map(steps.map((st) => [st.name, st]));
-    for (const t of tracks) t.update(byName.get(t.from), byName.get(t.to));
-    for (const st of steps) sections.get(st.name).update(st, st.name === selected, words(st), !fresh);
+    for (const t of tracks) t.update(byName.get(t.from), byName.get(t.to), line);
+    for (const st of steps) sections.get(st.name).update(st, st.name === selected, words(st), moving);
   };
   return { el, update };
 }
@@ -111,8 +184,8 @@ function track(from, to, d) {
     from,
     to,
     el: s("g", {}, s("path", { class: "track", d }), set, back),
-    update(a, b) {
-      let state = "";
+    update(a, b, line) {
+      let state = line ? " set" : ""; // the function got there
       if (b.status === "FAILED") state = " stop";
       else if (TRAVELLED.has(a.status) && b.status !== "PENDING" && b.status !== "SKIPPED") state = " set";
       set.setAttribute("class", "route" + state);
@@ -161,8 +234,10 @@ function section(st, p, onSelect) {
     update(now, selected, words, moving) {
       const lamp = lampOf(now.status);
       // A fork's inherited steps are done, but not by this run.
-      const label = now.inherited_from ? "Kept" : lamp.label;
-      el.setAttribute("class", "section" + (selected ? " sel" : "") + (now.inherited_from ? " kept" : ""));
+      const label = now.inherited_from ? "Kept" : waits(now) || lamp.label;
+      el.classList.add("section");
+      el.classList.toggle("sel", selected);
+      el.classList.toggle("kept", !!now.inherited_from);
       el.setAttribute("aria-label", `Step ${now.name}: ${label}` + (selected ? ", selected" : ""));
       title.textContent = `${now.name} · ${label}`;
       halo.setAttribute("class", `halo ${lamp.color || "off"}`);
@@ -178,6 +253,16 @@ function section(st, p, onSelect) {
       status = now.status;
     },
   };
+}
+
+// What there is to say of a step of a function besides its status.
+function waits(st) {
+  if (st.kind && st.status === "COMPLETED" && st.attempt > 1) return `Done, attempt ${st.attempt}`;
+  if (!st.kind || st.status !== "RUNNING") return "";
+  if (st.kind === "sleep") return "Sleeping";
+  if (st.wait?.waiting) return "Waiting";
+  if (st.retry_at) return "Tries again";
+  return st.attempt > 1 ? `Attempt ${st.attempt}` : "";
 }
 
 // What a running agent is at.

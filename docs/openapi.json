@@ -507,6 +507,175 @@
         ],
         "type": "object"
       },
+      "CodePollRequest": {
+        "properties": {
+          "app": {
+            "description": "The program that has the functions: code.app of their definitions.",
+            "type": "string"
+          },
+          "draining": {
+            "description": "It is about to stop and takes no more turns.",
+            "type": "boolean"
+          },
+          "held": {
+            "description": "The turns it is working on. One that is missing here counts as lost, and another process gets it.",
+            "items": {
+              "$ref": "#/components/schemas/HeldCodeTurn"
+            },
+            "type": "array"
+          },
+          "instance": {
+            "description": "Tells the processes of an app apart. A process that starts again takes a new one.",
+            "type": "string"
+          },
+          "slots": {
+            "description": "How many turns it takes at once.",
+            "type": "integer"
+          },
+          "wait_seconds": {
+            "description": "Answer after this time at the latest, at most 20.",
+            "format": "double",
+            "type": "number"
+          },
+          "workflows": {
+            "description": "The functions it has.",
+            "items": {
+              "$ref": "#/components/schemas/ServedCode"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "app",
+          "instance",
+          "workflows",
+          "slots"
+        ],
+        "type": "object"
+      },
+      "CodeSpec": {
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "app",
+          "version"
+        ],
+        "type": "object"
+      },
+      "CodeState": {
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "result": {
+            "description": "What the function returned. Omitted if it is larger than 16 KiB."
+          },
+          "result_bytes": {
+            "type": "integer"
+          },
+          "state": {
+            "description": "running (a process has it), queued (waits for a process that serves it) or waiting (for one of its steps). Omitted once the run has ended.",
+            "type": "string"
+          },
+          "turn": {
+            "description": "Counts the times that a process took the run, from its start or from where it had to wait.",
+            "type": "integer"
+          },
+          "version": {
+            "description": "Of the code. Only processes that serve this version go on with the run.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "app",
+          "version",
+          "turn"
+        ],
+        "type": "object"
+      },
+      "CodeTurn": {
+        "properties": {
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "description": "Why they are to be undone.",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "input": {},
+          "lease": {
+            "description": "Names this claim of the turn. All that is sent about the turn has to repeat it.",
+            "type": "integer"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorkflowStatus"
+              }
+            ],
+            "description": "RUNNING, or COMPENSATING if the steps are to be undone."
+          },
+          "steps": {
+            "description": "What the function has done so far, in order.",
+            "items": {
+              "$ref": "#/components/schemas/JournalStep"
+            },
+            "type": "array"
+          },
+          "version": {
+            "description": "code.version of the definition.",
+            "type": "integer"
+          },
+          "workflow": {
+            "type": "string"
+          },
+          "workflow_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "lease",
+          "workflow_id",
+          "workflow",
+          "version",
+          "input",
+          "status",
+          "cancel_requested",
+          "created_at",
+          "steps"
+        ],
+        "type": "object"
+      },
+      "CodeTurns": {
+        "properties": {
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/CodeTurn"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "turns"
+        ],
+        "type": "object"
+      },
       "Compensation": {
         "properties": {
           "agent": {
@@ -735,6 +904,49 @@
         ],
         "type": "object"
       },
+      "EndCodeTurnRequest": {
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "lease": {
+            "type": "integer"
+          },
+          "outcome": {
+            "description": "waiting (for steps to end), completed or failed (the function returned or raised), undone (all that could be), diverged (the code doesn't match the journal) or released (the process stops; another goes on).",
+            "type": "string"
+          },
+          "result": {
+            "description": "With completed: what the function returned."
+          },
+          "waiting": {
+            "description": "With waiting: the numbers of the steps. The next turn starts when all have ended.",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "wake_seconds": {
+            "description": "With waiting: start the next turn after this time, whatever has ended. Needed to wait for a step of kind run, which ends in a turn only.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lease",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "EndedCodeTurn": {
+        "properties": {
+          "cancelled": {
+            "description": "The function returned, but the run was cancelled meanwhile. The turn goes on, with undoing the steps.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "Error": {
         "properties": {
           "error": {
@@ -901,6 +1113,22 @@
         ],
         "type": "object"
       },
+      "HeldCodeTurn": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "lease": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "lease"
+        ],
+        "type": "object"
+      },
       "HistoryEntry": {
         "properties": {
           "at": {
@@ -1003,6 +1231,60 @@
           "index",
           "value",
           "status"
+        ],
+        "type": "object"
+      },
+      "JournalStep": {
+        "properties": {
+          "args_hash": {
+            "type": "string"
+          },
+          "attempt": {
+            "description": "How often its function was called.",
+            "type": "integer"
+          },
+          "call": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "failures": {
+            "description": "How often that failed.",
+            "type": "integer"
+          },
+          "has_undo": {
+            "type": "boolean"
+          },
+          "inherited": {
+            "description": "Whether the run took it over from the one it was forked from.",
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "result": {},
+          "retry_in_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StepStatus"
+          }
+        },
+        "required": [
+          "number",
+          "kind",
+          "name",
+          "status",
+          "attempt",
+          "failures"
         ],
         "type": "object"
       },
@@ -1413,6 +1695,39 @@
         ],
         "type": "string"
       },
+      "ReportCodeStepRequest": {
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "failures": {
+            "description": "How often its function has failed by now.",
+            "type": "integer"
+          },
+          "lease": {
+            "type": "integer"
+          },
+          "result": {},
+          "retry_in_seconds": {
+            "description": "With RUNNING: when it will be tried again.",
+            "format": "double",
+            "type": "number"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StepStatus"
+              }
+            ],
+            "description": "COMPLETED, FAILED, RUNNING (it failed and will be tried again), COMPENSATING (about to be undone), COMPENSATED or COMPENSATION_FAILED."
+          }
+        },
+        "required": [
+          "lease",
+          "status"
+        ],
+        "type": "object"
+      },
       "Schedule": {
         "properties": {
           "created_at": {
@@ -1509,6 +1824,22 @@
         ],
         "type": "object"
       },
+      "ServedCode": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "description": "code.version of the definition.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ],
+        "type": "object"
+      },
       "Signal": {
         "properties": {
           "delivered": {
@@ -1535,6 +1866,77 @@
         "required": [
           "name"
         ],
+        "type": "object"
+      },
+      "StartCodeStepRequest": {
+        "properties": {
+          "args_hash": {
+            "description": "A step is only the same as one in the journal if this is the same too.",
+            "type": "string"
+          },
+          "attempt": {
+            "description": "For kind run: which call of the function this is, from 1.",
+            "type": "integer"
+          },
+          "call": {
+            "description": "What it does, for people, such as pack(\"box-1\").",
+            "type": "string"
+          },
+          "has_undo": {
+            "description": "Whether the code can undo it.",
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "run (a function the process is about to call), sleep, approval, signal or task.",
+            "type": "string"
+          },
+          "lease": {
+            "type": "integer"
+          },
+          "message": {
+            "description": "The question to approve.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Unique in the run.",
+            "type": "string"
+          },
+          "number": {
+            "description": "Counts the run's steps, from 0.",
+            "type": "integer"
+          },
+          "seconds": {
+            "description": "How long to sleep, or to wait at most. 0 is no limit.",
+            "format": "double",
+            "type": "number"
+          },
+          "signal": {
+            "description": "The name of the signal to wait for.",
+            "type": "string"
+          },
+          "task": {
+            "description": "The task to run on a worker, as for POST /v1/tasks."
+          }
+        },
+        "required": [
+          "lease",
+          "number",
+          "kind",
+          "name"
+        ],
+        "type": "object"
+      },
+      "StartedCodeStep": {
+        "properties": {
+          "cancelled": {
+            "description": "The run was cancelled meanwhile. The step wasn't started.",
+            "type": "boolean"
+          },
+          "conflict": {
+            "description": "The step that the journal has in this place, if it is another one. The code has changed, or isn't deterministic.",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "StepAttempt": {
@@ -1709,12 +2111,20 @@
             "format": "uuid",
             "type": "string"
           },
+          "attempt": {
+            "description": "For kind run: how often its function was called.",
+            "type": "integer"
+          },
           "attempts": {
             "description": "Only of a run as it was at a point of its history.",
             "items": {
               "$ref": "#/components/schemas/StepAttempt"
             },
             "type": "array"
+          },
+          "call": {
+            "description": "What it does, such as pack(\"box-1\").",
+            "type": "string"
           },
           "compensation_task_id": {
             "format": "uuid",
@@ -1749,6 +2159,10 @@
             "description": "For a step with for_each: how many of its items have each status.",
             "type": "object"
           },
+          "kind": {
+            "description": "For a step of a workflow that is code: run, sleep, approval, signal or task.",
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -1757,6 +2171,17 @@
               "type": "string"
             },
             "type": "object"
+          },
+          "result": {
+            "description": "What the function got back. Omitted if it is larger than 16 KiB."
+          },
+          "result_bytes": {
+            "type": "integer"
+          },
+          "retry_at": {
+            "description": "When a function that failed is called again.",
+            "format": "date-time",
+            "type": "string"
           },
           "started_at": {
             "description": "Only of a run as it was at a point of its history.",
@@ -1824,6 +2249,14 @@
       },
       "StoredDefinition": {
         "properties": {
+          "code": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CodeSpec"
+              }
+            ],
+            "description": "For a workflow that is code: where the function is. It has no steps beforehand."
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -2293,6 +2726,14 @@
           "cancel_requested": {
             "type": "boolean"
           },
+          "code": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CodeState"
+              }
+            ],
+            "description": "For a workflow that is code. Only told when getting one run."
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -2369,6 +2810,9 @@
           "budget": {
             "$ref": "#/components/schemas/Budget"
           },
+          "code": {
+            "$ref": "#/components/schemas/CodeSpec"
+          },
           "defaults": {
             "$ref": "#/components/schemas/StepOptions"
           },
@@ -2395,8 +2839,7 @@
           }
         },
         "required": [
-          "name",
-          "steps"
+          "name"
         ],
         "type": "object"
       },
@@ -3391,6 +3834,461 @@
         "summary": "The leader and every live coordinator",
         "tags": [
           "Administration"
+        ]
+      }
+    },
+    "/v1/code/poll": {
+      "post": {
+        "description": "For processes that serve workflows as code; the Python client does all of this. A process always has one such request open: it is its heartbeat too. If it closes the connection and doesn't ask again within seconds, or isn't heard of for half a minute, other processes get its turns.",
+        "operationId": "pollCode",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ActInNamespace"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodePollRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeTurns"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Say that a process is alive, and wait for turns",
+        "tags": [
+          "Workflows as code"
+        ]
+      }
+    },
+    "/v1/code/turns/{id}/end": {
+      "post": {
+        "operationId": "endCodeTurn",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ActInNamespace"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EndCodeTurnRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndedCodeTurn"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "End a turn",
+        "tags": [
+          "Workflows as code"
+        ]
+      }
+    },
+    "/v1/code/turns/{id}/steps": {
+      "post": {
+        "description": "Repeating it changes nothing. 409 means that the turn is over or another process has it: stop working on it.",
+        "operationId": "startCodeStep",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ActInNamespace"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartCodeStepRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartedCodeStep"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Add a step to a run's journal, before doing it",
+        "tags": [
+          "Workflows as code"
+        ]
+      }
+    },
+    "/v1/code/turns/{id}/steps/{number}": {
+      "post": {
+        "description": "Once this is answered, the step is never done again. Repeating it changes nothing. For steps of kind run, and for undoing any.",
+        "operationId": "reportCodeStep",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "number",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ActInNamespace"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportCodeStepRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Record what became of a step",
+        "tags": [
+          "Workflows as code"
         ]
       }
     },
@@ -6910,6 +7808,16 @@
             },
             "description": "Not Found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
           "500": {
             "content": {
               "application/json": {
@@ -6927,7 +7835,7 @@
         ]
       },
       "put": {
-        "description": "Creates a new version if the definition changed (201), otherwise returns the latest one (200).",
+        "description": "Creates a new version if the definition changed (201), otherwise returns the latest one (200). 409 is for workflows as code: a newer `code.version` is registered.",
         "operationId": "putDefinition",
         "parameters": [
           {
@@ -7009,6 +7917,16 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "500": {
             "content": {

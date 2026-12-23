@@ -7,6 +7,7 @@
 Run shell commands, HTTP calls and containers across a cluster of workers, with:
 - retries with exponential back-off, timeouts and cancellation
 - **DAG workflows** that undo completed steps when a later one fails (sagas)
+- **workflows as code**: ordinary Python functions that survive the process they run in
 - **time travel**: see what a run looked like at any moment, and branch a new run off from one of its steps
 - **cron schedules**, and **webhooks** that start a workflow when something happens on GitHub, Stripe or elsewhere
 - queues with concurrency and rate limits, and label-based routing
@@ -23,7 +24,7 @@ Postgres is the only dependency.
 
 > **Status:** pre-1.0 and under active development. See [DEVLOG.md](DEVLOG.md) for how it's built, with diagrams.
 >
-> **Documentation:** 13 pages from overview to operations, in [docs/slashdocs](docs/slashdocs), published to [slashdocs](https://github.com/razorpay/slashdocs) with `make docs-publish`.
+> **Documentation:** 14 pages from overview to operations, in [docs/slashdocs](docs/slashdocs), published to [slashdocs](https://github.com/razorpay/slashdocs) with `make docs-publish`.
 
 ## Architecture
 
@@ -169,6 +170,38 @@ conductorctl workflow cancel <id>                   # cancel running steps, comp
 - Each run keeps a snapshot of the definition version it started with, so editing a workflow never affects runs in flight.
 
 Bundled examples: `trip_booking`, `trip_booking_fail`, `trip_booking_slow`, `order_pipeline`, `invoice_run` (one step per item of a list), `release_service`, `repo_guide` (an agent with MCP tools) and `issue_triage` (started by GitHub) (in [examples/workflows](examples/workflows)).
+
+### Workflows as code
+
+When what happens next depends on what came before, write the workflow as a Python function. It runs in a process of yours, and survives it:
+
+```python
+from conductor_client import App        # pip install ./sdk/python
+
+app = App("shop")
+
+@app.workflow("order")
+def order(ctx, order_id: str):
+    stock = ctx.run(reserve, order_id, undo=put_back)   # done once; the result is remembered
+    for parcel in stock["parcels"]:
+        ctx.run(pack, parcel, retries=5)
+    if ctx.wait_for_approval("Ship it?", timeout="1h"):
+        ctx.run(ship, order_id)
+    ctx.sleep("3 days")                                 # holds no process
+    ctx.run(ask_for_review, order_id)
+
+app.serve()                             # needs only the HTTP API and a key
+```
+
+Kill the process at any line and start it again, or have a second one running. The function is called again from the top, the steps that were done hand back their recorded results, and it goes on where it was.
+
+- **At least once:** a step that was under way when the process died is called again, with the same idempotency key. One whose result is recorded never is.
+- **Late processes can't do harm:** every write names its claim of the run, and one that was replaced is refused.
+- **`undo`** functions are called in reverse order if the function raises or the run is cancelled.
+- **Changed code is noticed:** if the function no longer does what the journal says, the run fails and tells you the step, instead of mixing up results. Give a changed function a new `version`, and keep the old one until its runs are done.
+- The dashboard, `conductorctl`, history and forks work with these runs too.
+
+Try it with [examples/python/order_workflow.py](examples/python/order_workflow.py). All about it: [docs](docs/slashdocs/pages/code.html); design notes: [ADR 0007](docs/adr/0007-workflows-as-code.md).
 
 ### Going back in a run, and forking it
 
@@ -321,6 +354,7 @@ Every `/v1` route needs `Authorization: Bearer <api key>`. Admin keys may add `X
 | Tasks | `POST /v1/tasks` · `GET /v1/tasks?status=&queue=&q=&before=` · `GET /v1/tasks/{id}` · `GET /v1/tasks/{id}/logs?follow=true` · `GET /v1/tasks/{id}/attempts` · `POST /v1/tasks/{id}/cancel` · `POST /v1/tasks/{id}/requeue` · `GET /v1/dead-letter` · `GET /v1/stats` · `GET /v1/stats/timeline` |
 | Definitions | `PUT /v1/workflow-definitions` (YAML or JSON body) · `GET /v1/workflow-definitions` · `GET /v1/workflow-definitions/{name}?version=&format=yaml` |
 | Runs | `POST /v1/workflows` · `GET /v1/workflows` · `GET /v1/workflows/{id}` · `GET /v1/workflows/{id}/events` · `GET /v1/workflows/{id}/history?after=&limit=` · `GET /v1/workflows/{id}/history/{seq}` (the run as it was) · `GET /v1/workflows/{id}/steps/{step}/items?at=` · `POST /v1/workflows/{id}/fork` · `POST /v1/workflows/{id}/cancel` |
+| Code | `POST /v1/code/poll` · `POST /v1/code/turns/{id}/steps` · `POST /v1/code/turns/{id}/steps/{number}` · `POST /v1/code/turns/{id}/end` (what an SDK needs to serve workflows as code) |
 | Schedules | `POST /v1/schedules` · `GET /v1/schedules` · `GET`/`DELETE /v1/schedules/{name}` · `POST /v1/schedules/{name}/{pause,resume,trigger}` |
 | Webhooks | `POST /v1/webhooks` · `GET /v1/webhooks` · `GET`/`PUT`/`DELETE /v1/webhooks/{name}` · `POST /v1/webhooks/{name}/{pause,resume}` · `GET /v1/webhooks/{name}/events` · `GET /v1/webhooks/{name}/events/{id}` · `POST /v1/webhooks/{name}/events/{id}/replay` · `POST /hooks/{namespace}/{name}` (for the sender: signed, no key) |
 | Queues | `GET /v1/queues` · `PUT`/`DELETE /v1/queues/{name}` |
@@ -340,7 +374,7 @@ wf, _ = c.WaitForWorkflow(ctx, wf.ID)
 
 ### Python
 
-The client in [`sdk/python`](sdk/python) starts and follows runs, writes workflow definitions in Python, and helps scripts that run as tasks to read inputs and write outputs. The steps still run on Conductor's workers, not in your Python process.
+The client in [`sdk/python`](sdk/python) starts and follows runs, writes workflow definitions in Python, and helps scripts that run as tasks to read inputs and write outputs. The steps of such a definition still run on Conductor's workers, not in your Python process; for the other way round see [workflows as code](#workflows-as-code).
 
 ```python
 from conductor_client import Client, Workflow   # pip install ./sdk/python

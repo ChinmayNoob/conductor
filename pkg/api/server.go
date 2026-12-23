@@ -67,7 +67,12 @@ func (s *Server) streaming(w http.ResponseWriter, r *http.Request, media string)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Accel-Buffering", "no") // nginx would hold it back
 	w.WriteHeader(http.StatusOK)
-	ctx, cancel := context.WithCancel(r.Context())
+	return s.untilClosing(r.Context())
+}
+
+// untilClosing returns a context that also ends when the API shuts down.
+func (s *Server) untilClosing(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -137,6 +142,11 @@ func (s *Server) routes() []route {
 		{"POST /v1/workflows/{id}/signals/{name}", anyKey, s.handleSignal},
 		{"GET /v1/approvals", anyKey, s.handleListApprovals},
 		{"GET /v1/agent-runs/{id}", anyKey, s.handleGetAgentRun},
+
+		{"POST /v1/code/poll", anyKey, s.handlePollCode},
+		{"POST /v1/code/turns/{id}/steps", anyKey, s.handleStartCodeStep},
+		{"POST /v1/code/turns/{id}/steps/{number}", anyKey, s.handleReportCodeStep},
+		{"POST /v1/code/turns/{id}/end", anyKey, s.handleEndCodeTurn},
 
 		{"POST /v1/schedules", anyKey, s.handleCreateSchedule},
 		{"GET /v1/schedules", anyKey, s.handleListSchedules},
@@ -340,7 +350,7 @@ func cors(next http.Handler) http.Handler {
 type statusRecorder struct {
 	http.ResponseWriter
 	code     int
-	streamed bool // open for as long as the reader wants
+	streamed bool // open for as long as the caller wants
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
@@ -369,7 +379,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		}
 
 		level := slog.LevelInfo
-		if r.Method == http.MethodGet && rec.code < 500 {
+		if (r.Method == http.MethodGet || rec.streamed) && rec.code < 500 {
 			level = slog.LevelDebug // polling would drown out everything else
 		}
 		s.log.Log(r.Context(), level, "HTTP request",

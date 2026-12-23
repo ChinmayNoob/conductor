@@ -62,12 +62,11 @@ func (s *Server) fork(ctx context.Context, tx *db.DB, wf *db.Workflow, req *grpc
 	if wf.Definition == nil || wf.DefinitionVersion == nil {
 		return refuse(codes.FailedPrecondition, "the workflow predates workflow definitions and cannot be forked")
 	}
-	src, err := forkSource(ctx, tx, wf)
+	def, err := workflow.FromJSON(wf.Definition)
 	if err != nil {
-		return uuid.Nil, false, err
+		return uuid.Nil, false, fmt.Errorf("invalid definition snapshot: %w", err)
 	}
-
-	def, spec, version := src.Definition, wf.Definition, *wf.DefinitionVersion
+	original, spec, version := def, wf.Definition, *wf.DefinitionVersion
 	if req.Version != 0 {
 		stored, err := tx.GetDefinition(ctx, wf.Namespace, wf.Type, int(req.Version))
 		if err != nil {
@@ -81,6 +80,17 @@ func (s *Server) fork(ctx context.Context, tx *db.DB, wf *db.Workflow, req *grpc
 		}
 		spec, version = stored.Spec, stored.Version
 	}
+	n := db.NewWorkflow{Namespace: wf.Namespace, Name: wf.Type, DefinitionVersion: version, Definition: spec, IdempotencyKey: req.IdempotencyKey}
+	if (def.Code != nil) != (original.Code != nil) {
+		return refuse(codes.InvalidArgument, "version %d is another kind of workflow: a list of steps can't go on where code was, nor the other way round", version)
+	}
+	if def.Code != nil {
+		return s.forkCode(ctx, tx, wf, def, n, req.FromStep, json.RawMessage(req.InputJson))
+	}
+	src, err := forkSource(ctx, tx, wf)
+	if err != nil {
+		return uuid.Nil, false, err
+	}
 	inputs, err := def.ForkInput(src.Inputs, json.RawMessage(req.InputJson))
 	if err != nil {
 		return refuse(codes.InvalidArgument, "invalid workflow input: %v", err)
@@ -89,14 +99,11 @@ func (s *Server) fork(ctx context.Context, tx *db.DB, wf *db.Workflow, req *grpc
 	if err != nil {
 		return refuse(codes.InvalidArgument, "%v", err)
 	}
-	return s.createRun(ctx, tx, def, inputs, db.NewWorkflow{
-		Namespace:         wf.Namespace,
-		Name:              wf.Type,
-		DefinitionVersion: version,
-		Definition:        spec,
-		IdempotencyKey:    req.IdempotencyKey,
-		Fork:              &db.Fork{From: wf.ID, Step: req.FromStep, Inherit: inherit},
-	})
+	if n.Input, err = json.Marshal(inputs); err != nil {
+		return uuid.Nil, false, err
+	}
+	n.Fork = &db.Fork{From: wf.ID, Step: req.FromStep, Inherit: inherit}
+	return s.createRun(ctx, tx, def, n)
 }
 
 func forkSource(ctx context.Context, tx *db.DB, wf *db.Workflow) (src workflow.ForkSource, err error) {

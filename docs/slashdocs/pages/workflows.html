@@ -230,6 +230,10 @@ conductorctl workflow fork RUN_ID -from ship -version 4                  # with 
     <p>A run that is still going can't be forked, since it might undo the work the fork builds on: cancel it first, or wait. The original and its forks link to each other. A fork doesn't need the original any more once it has started, so <a href="{{link:operations#retention}}">retention</a> may delete it.</p>
 
     <h2 id="python">Workflows in Python</h2>
+    <div class="callout">
+      <strong class="label">Loops and ifs?</strong>
+      This is about writing the graph in Python. To have a Python function <em>be</em> the workflow, see <a href="{{link:code}}">workflows as code</a>.
+    </div>
     <p>A definition can also be written in Python, with the package in <code>sdk/python</code>. <code>Workflow</code> has a method per step type and gives the same definition as the YAML; the steps still run on Conductor's workers, not in your Python process.</p>
 <pre><code>from conductor_client import Client, Workflow
 

@@ -23,7 +23,12 @@ SCHEMAS: dict[str, Any] = API["components"]["schemas"]
 
 ADMIN = "administration, which is conductorctl's job; client.request reaches it"
 ASSISTANT = "the operations assistant, for people at a terminal or the dashboard"
+CODE = "what App.serve speaks; test_app.py and test_app_integration.py have it"
 LEFT_OUT = {
+    "pollCode": CODE,
+    "startCodeStep": CODE,
+    "reportCodeStep": CODE,
+    "endCodeTurn": CODE,
     "getOpenAPI": "describes the API; nothing to do with it at run time",
     "receiveEvent": "for the services that send events, which sign them and have no API key",
     "createDefinition": "the same as putDefinition",
@@ -45,6 +50,7 @@ SETTINGS_LEFT_OUT = {
     "CreateTaskRequest": {"data": "the older name for command"},
     "LLMSpec": {"messages": "set by the engine for agents", "tools": "set by the engine for agents"},
     "MCPSpec": dict.fromkeys(("coerce", "for_agent", "list", "only"), "set by the engine"),
+    "WorkflowDefinition": {"code": "App.serve registers workflows as code"},
     "StepDefinition": {"type": "follows from the settings, except for an approval without any"},
     "Compensation": {
         "approval": "undoing doesn't wait",

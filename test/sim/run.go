@@ -21,6 +21,8 @@ type Report struct {
 	Tasks      int
 	Runs       int
 	Attempts   int
+	Calls      int // of functions that are steps of code
+	Late       int // what a process still said about a turn it had lost
 	Leaders    int
 	Conns      int      // real connections to Postgres
 	Story      []string `json:",omitempty"`
@@ -46,7 +48,8 @@ func (w *World) run() *Report {
 	s := makeShape(w.seed)
 	defs := makeDefinitions(w.seed)
 	quiet := stormEnds
-	wishes := makeWishes(w.seed, quiet-20*time.Second)
+	wishes := append(makeWishes(w.seed, quiet-20*time.Second), makeCodeWishes(w.seed, quiet-20*time.Second)...)
+	fns := makeFunctions(w.seed)
 
 	for i := range s.coordinators {
 		w.addNode(fmt.Sprintf("coord-%d", i+1), fmt.Sprintf("10.0.1.%d:50051", i+1), bootCoordinator)
@@ -58,6 +61,9 @@ func (w *World) run() *Report {
 	for i, slots := range s.slots {
 		w.addNode(fmt.Sprintf("worker-%d", i+1), fmt.Sprintf("10.0.3.%d:50052", i+1), bootWorker(slots))
 	}
+	for i := range s.code {
+		w.addNode(fmt.Sprintf("code-%d", i+1), fmt.Sprintf("10.0.4.%d:0", i+1), bootCode(3, apis, fns))
+	}
 	components := w.order
 	for i, n := range components {
 		<-w.alarm(between(chance(w.seed, "boot", i), time.Millisecond, 700*time.Millisecond)).C
@@ -67,7 +73,7 @@ func (w *World) run() *Report {
 	people := w.addNode("users", "10.0.9.1:0", func(*process) {})
 	w.up(people)
 	u := &users{w: w, p: people.proc, apis: apis}
-	u.prepare(w.seed, defs)
+	u.prepare(w.seed, defs, fns)
 	for _, x := range wishes {
 		u.wait.Go(func() { u.grant(x, defs) })
 	}
@@ -105,12 +111,13 @@ func (w *World) run() *Report {
 	u.wait.Wait()
 
 	r := &Report{Seed: w.seed, Shape: s.String(), Plan: w.plan, Lasted: lasted}
-	r.Violations = append(w.check(u, wishes, events, defs, late), extra...)
+	r.Violations = append(w.check(u, wishes, events, defs, fns, late), extra...)
 	w.trace.mu.Lock()
 	r.Events = len(w.trace.lines)
 	w.trace.mu.Unlock()
 	r.Digest = w.trace.digest()
-	r.Attempts = len(w.runs)
+	r.Attempts, r.Calls = len(w.runs), len(w.calls)
+	r.Late = w.late
 	r.Tasks = w.count(`SELECT count(*) FROM tasks`)
 	r.Runs = w.count(`SELECT count(*) FROM workflows`)
 	r.Leaders = w.count(`SELECT epoch FROM coordinator_leader`)
@@ -118,7 +125,12 @@ func (w *World) run() *Report {
 }
 
 // prepare stores what the users' work needs.
-func (u *users) prepare(seed uint64, defs []definition) {
+func (u *users) prepare(seed uint64, defs []definition, fns []function) {
+	for _, f := range fns { // the processes with the code do it too, but later
+		if code, m := u.ask("PUT", "/v1/workflow-definitions", f.definition()); code >= 300 {
+			panic(fmt.Sprintf("sim: function refused: %d %v", code, m))
+		}
+	}
 	for _, d := range defs {
 		if code, m := u.ask("PUT", "/v1/workflow-definitions", d.body(seed)); code >= 300 {
 			panic(fmt.Sprintf("sim: definition refused: %d %v", code, m))
@@ -153,7 +165,7 @@ func (w *World) settle(u *users, wishes []*wish, events int) bool {
 		u.mu.Lock()
 		waiting := 0
 		for _, x := range wishes {
-			if x.id == "" {
+			if x.id == "" && !x.moot {
 				waiting++
 			}
 		}

@@ -149,6 +149,11 @@ func (c *Client) forget(addr string) {
 // call runs fn against the leader, following redirects and retrying while
 // there is no reachable leader, until ctx ends.
 func call[T any](ctx context.Context, c *Client, fn func(context.Context, grpcapi.CoordinatorServiceClient) (T, error)) (T, error) {
+	return callFor(ctx, c, attemptTimeout, fn)
+}
+
+// callFor is call with another bound on each try.
+func callFor[T any](ctx context.Context, c *Client, timeout time.Duration, fn func(context.Context, grpcapi.CoordinatorServiceClient) (T, error)) (T, error) {
 	backoff, redirects := 50*time.Millisecond, 0
 	for n := 0; ; n++ {
 		addr := c.target(n)
@@ -157,7 +162,7 @@ func call[T any](ctx context.Context, c *Client, fn func(context.Context, grpcap
 			var zero T
 			return zero, err
 		}
-		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
 		resp, err := fn(attemptCtx, grpcapi.NewCoordinatorServiceClient(conn))
 		cancel()
 		if err == nil {
@@ -251,6 +256,27 @@ func (c *Client) ForkWorkflow(ctx context.Context, in *grpcapi.ForkWorkflowReque
 func (c *Client) CancelWorkflow(ctx context.Context, in *grpcapi.CancelWorkflowRequest, opts ...grpc.CallOption) (*grpcapi.CancelWorkflowResponse, error) {
 	return call(ctx, c, func(ctx context.Context, cl grpcapi.CoordinatorServiceClient) (*grpcapi.CancelWorkflowResponse, error) {
 		return cl.CancelWorkflow(ctx, in, opts...)
+	})
+}
+
+// PollCode waits for its answer as long as it asked to, so its tries are
+// given that much more time.
+func (c *Client) PollCode(ctx context.Context, in *grpcapi.PollCodeRequest, opts ...grpc.CallOption) (*grpcapi.PollCodeResponse, error) {
+	timeout := attemptTimeout + time.Duration(in.WaitSeconds*float64(time.Second))
+	return callFor(ctx, c, timeout, func(ctx context.Context, cl grpcapi.CoordinatorServiceClient) (*grpcapi.PollCodeResponse, error) {
+		return cl.PollCode(ctx, in, opts...)
+	})
+}
+
+func (c *Client) StartCodeStep(ctx context.Context, in *grpcapi.StartCodeStepRequest, opts ...grpc.CallOption) (*grpcapi.StartCodeStepResponse, error) {
+	return call(ctx, c, func(ctx context.Context, cl grpcapi.CoordinatorServiceClient) (*grpcapi.StartCodeStepResponse, error) {
+		return cl.StartCodeStep(ctx, in, opts...)
+	})
+}
+
+func (c *Client) EndCodeTurn(ctx context.Context, in *grpcapi.EndCodeTurnRequest, opts ...grpc.CallOption) (*grpcapi.EndCodeTurnResponse, error) {
+	return call(ctx, c, func(ctx context.Context, cl grpcapi.CoordinatorServiceClient) (*grpcapi.EndCodeTurnResponse, error) {
+		return cl.EndCodeTurn(ctx, in, opts...)
 	})
 }
 

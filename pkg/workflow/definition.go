@@ -62,7 +62,10 @@ type Definition struct {
 	Inputs   map[string]Input `yaml:"inputs,omitempty" json:"inputs,omitempty"`
 	Defaults Options          `yaml:"defaults,omitempty" json:"defaults,omitempty"`
 	Budget   *Budget          `yaml:"budget,omitempty" json:"budget,omitempty"`
-	Steps    []Step           `yaml:"steps" json:"steps"`
+	Steps    []Step           `yaml:"steps,omitempty" json:"steps,omitempty"`
+	// Code is set instead of Steps for a workflow that is a function in
+	// somebody's program (see code.go).
+	Code *CodeSpec `yaml:"code,omitempty" json:"code,omitempty"`
 }
 
 // Input declares a workflow input. When a definition declares inputs, runs
@@ -467,7 +470,11 @@ func (d *Definition) Validate() error {
 			add("input %q must be a valid identifier (letters, digits, '_')", name)
 		}
 	}
-	if len(d.Steps) == 0 {
+	if d.Code != nil {
+		if err := d.validateCode(); err != nil {
+			errs = append(errs, err)
+		}
+	} else if len(d.Steps) == 0 {
 		add("a workflow needs at least one step")
 	}
 	if err := d.Defaults.validate("defaults"); err != nil {

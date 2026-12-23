@@ -308,11 +308,19 @@ type run struct {
 	Error    string                       `json:"error,omitempty"`
 	Steps    map[string]string            `json:"steps"`
 	Outputs  map[string]map[string]string `json:"outputs,omitempty"`
+	// Of a workflow that is code: what the function returned, and what its
+	// steps did.
+	Result  json.RawMessage            `json:"result,omitempty"`
+	Results map[string]json.RawMessage `json:"step_results,omitempty"`
 }
 
 func describe(wf *client.Workflow) run {
 	r := run{RunID: wf.ID, Workflow: wf.Workflow, Status: wf.Status, Summary: summary(wf), Error: wf.ErrorMessage,
 		Steps: map[string]string{}, Outputs: map[string]map[string]string{}}
+	if wf.Code != nil {
+		describeCode(&r, wf)
+		return r
+	}
 	for _, s := range wf.Steps {
 		r.Steps[s.Name] = s.Progress()
 		if len(s.Outputs) > 0 {
@@ -324,6 +332,26 @@ func describe(wf *client.Workflow) run {
 		}
 	}
 	return r
+}
+
+// maxCodeSteps is how many of a function's steps a model gets to see at once:
+// the last ones, which tell where it is.
+const maxCodeSteps = 100
+
+func describeCode(r *run, wf *client.Workflow) {
+	if len(wf.Code.Result) <= outputLimit {
+		r.Result = wf.Code.Result
+	}
+	r.Results = map[string]json.RawMessage{}
+	for _, s := range wf.Steps[max(0, len(wf.Steps)-maxCodeSteps):] {
+		r.Steps[s.Name] = strings.TrimSpace(s.Status + " " + s.Call)
+		if s.Error != "" {
+			r.Steps[s.Name] += ": " + s.Error
+		}
+		if n := len(s.Result); n > 0 && n <= outputLimit/8 {
+			r.Results[s.Name] = s.Result
+		}
+	}
 }
 
 // runResult is the result of a call that ran a workflow: an error if the
@@ -364,6 +392,16 @@ func summary(wf *client.Workflow) string {
 		}
 	}
 	progress := fmt.Sprintf("%d of %d steps done", done, len(wf.Steps))
+	if wf.Code != nil {
+		// How many there will be nobody knows, and only some can be undone.
+		progress = fmt.Sprintf("%d steps done", done)
+		switch wf.Status {
+		case "FAILED":
+			return "The run failed: " + wf.ErrorMessage
+		case "CANCELLED":
+			return "The run was cancelled."
+		}
+	}
 	switch wf.Status {
 	case "COMPLETED":
 		return "The run completed."
@@ -383,6 +421,14 @@ func summary(wf *client.Workflow) string {
 		}
 		return progress + "; " + strings.Join(asks, "; ") + "."
 	}
+	if wf.Code != nil && wf.Code.State == "queued" {
+		return fmt.Sprintf("%s; waiting for a process that serves version %d of the app %s.", progress, wf.Code.Version, wf.Code.App)
+	}
+	for _, s := range wf.Steps {
+		if s.Wait != nil && s.Wait.Waiting && s.Wait.Deadline != nil && s.Wait.Kind == "sleep" {
+			return progress + "; sleeping until " + s.Wait.Deadline.UTC().Format(time.RFC3339) + "."
+		}
+	}
 	if len(running) > 0 {
 		return progress + "; running " + strings.Join(running, ", ") + "."
 	}
@@ -393,7 +439,7 @@ func summary(wf *client.Workflow) string {
 func waiting(wf *client.Workflow) []client.WorkflowStep {
 	var out []client.WorkflowStep
 	for _, s := range wf.Steps {
-		if s.Wait != nil && s.Wait.Waiting {
+		if s.Wait != nil && s.Wait.Waiting && s.Wait.Kind != "sleep" {
 			out = append(out, s)
 		}
 	}

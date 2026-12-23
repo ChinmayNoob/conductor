@@ -143,6 +143,8 @@ func (r *ScheduleReconciler) apply(ctx context.Context, sch *v1alpha1.Schedule, 
 		if _, derr := r.client(ns).GetDefinition(ctx, req.Workflow.Name, req.Workflow.Version); conductor.IsNotFound(derr) {
 			return &waitingError{fmt.Sprintf("workflow %q", req.Workflow.Name)}
 		}
+		// It exists, but may have come only after the refusal.
+		s, created, err = r.client(ns).PutSchedule(ctx, req)
 	}
 	if err != nil {
 		return err

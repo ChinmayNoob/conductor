@@ -5,6 +5,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -37,6 +38,12 @@ func Open(ctx context.Context, dsn string) (*DB, error) {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
 	connector.Dialer(dialer{})
+	return OpenConnector(ctx, connector)
+}
+
+// OpenConnector is Open for connections made some other way: the simulation
+// puts its own network between a component and Postgres (see test/sim).
+func OpenConnector(ctx context.Context, connector driver.Connector) (*DB, error) {
 	conn := sql.OpenDB(connector)
 	conn.SetMaxOpenConns(20)
 	// Keep every connection: a closed one means forking a new backend with
@@ -46,7 +53,7 @@ func Open(ctx context.Context, dsn string) (*DB, error) {
 
 	backoff := 500 * time.Millisecond
 	for {
-		err = conn.PingContext(ctx)
+		err := conn.PingContext(ctx)
 		if err == nil {
 			return &DB{conn: conn, q: conn}, nil
 		}
@@ -59,6 +66,13 @@ func Open(ctx context.Context, dsn string) (*DB, error) {
 		}
 		backoff = min(backoff*2, 5*time.Second)
 	}
+}
+
+// UnlimitConns lets the pool open as many connections as it is asked for. Once
+// a limited pool is used up, database/sql hands the next free connection to a
+// waiter picked at random, which the simulation in test/sim cannot repeat.
+func (d *DB) UnlimitConns() {
+	d.conn.SetMaxOpenConns(0)
 }
 
 // withIdleLimit makes Postgres end transactions whose client went silent. A

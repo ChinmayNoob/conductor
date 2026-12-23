@@ -5,6 +5,8 @@
 package coordinator
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,7 +28,6 @@ import (
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -82,7 +83,7 @@ type Worker struct {
 	Exclusive map[string]string
 	inFlight  int
 	client    grpcapi.WorkerServiceClient
-	conn      *grpc.ClientConn
+	conn      grpcapi.Conn
 }
 
 func (w *Worker) available() bool {
@@ -127,14 +128,17 @@ type Options struct {
 	// are redirected when it leads.
 	ID      string
 	Address string
-	// DSN is used to LISTEN for notifications. Empty disables them.
-	DSN string
-	// DialOptions are used to connect to workers.
-	DialOptions []grpc.DialOption
+	// Listen reports notifications from the database (see db.Listen). Without
+	// it the leader polls.
+	Listen func(ctx context.Context, notified func(channel string)) error
+	// Dial connects to workers.
+	Dial grpcapi.Dialer
 	// PriorityAging raises a waiting task's priority one level per interval.
 	PriorityAging time.Duration
 	// Retention is how long finished tasks and runs are kept; 0 is forever.
 	Retention time.Duration
+	// Log is where the coordinator logs; nil is the default logger.
+	Log *slog.Logger
 }
 
 type Server struct {
@@ -169,7 +173,7 @@ func NewServer(database *db.DB, opts Options) *Server {
 	s := &Server{
 		db:        database,
 		opts:      opts,
-		log:       slog.Default(),
+		log:       cmp.Or(opts.Log, slog.Default()),
 		workers:   make(map[uint32]*Worker),
 		inFlight:  make(map[uuid.UUID]dispatchedTask),
 		wake:      make(chan struct{}, 1),
@@ -191,14 +195,9 @@ func (s *Server) recoveryLoop(ctx context.Context) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			s.recoverLostTasks(ctx)
-			s.requeueUnstarted(ctx)
-		}
+	for rouse(ctx, ticker.C, nil) {
+		s.recoverLostTasks(ctx)
+		s.requeueUnstarted(ctx)
 	}
 }
 
@@ -240,6 +239,10 @@ func (s *Server) requeueUnstarted(ctx context.Context) {
 	}
 }
 
+// compareIDs orders tasks. Going through them in the same order every time
+// makes a run of the simulation repeat (see test/sim).
+func compareIDs(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }
+
 type lostTask struct {
 	attempt int
 	reason  string
@@ -248,7 +251,8 @@ type lostTask struct {
 // loseTasks fails attempts that will never report. One that can't be recorded
 // stays tracked, so the next round tries again.
 func (s *Server) loseTasks(ctx context.Context, lost map[uuid.UUID]lostTask) {
-	for taskID, l := range lost {
+	for _, taskID := range slices.SortedFunc(maps.Keys(lost), compareIDs) {
+		l := lost[taskID]
 		s.log.Warn("Task lost", "task_id", taskID, "attempt", l.attempt, "reason", l.reason)
 		d, _ := s.tracked(taskID, l.attempt)
 		if _, err := s.failTask(ctx, taskID, l.attempt, d, "", "task lost: "+l.reason, retryAdvice{}); err != nil {
@@ -295,6 +299,7 @@ func (s *Server) recoverLostTasks(ctx context.Context) {
 	}
 	s.mu.Unlock()
 
+	slices.Sort(died)
 	for _, id := range died {
 		if err := s.db.SetWorkerStatus(ctx, int64(id), "unhealthy"); err != nil {
 			s.log.Warn("Failed to record worker status", "worker_id", id, "error", err)
@@ -322,19 +327,17 @@ func (s *Server) dispatchLoop(ctx context.Context) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		case <-s.wake:
-		}
+	for rouse(ctx, timer.C, s.wake) {
+		drain(s.wake)
+		began := time.Now()
 		s.dispatchTasks(ctx)
 
-		// Sleep until the next delayed task (or retry) is due.
+		// Sleep until the next delayed task (or retry) is due. One that came
+		// due since the round began may have been too late for it: then there
+		// is another round at once.
 		wait := maxDispatchSleep
-		if next, err := s.db.NextDueAt(ctx); err == nil && next != nil {
-			wait = min(max(time.Until(*next), 10*time.Millisecond), maxDispatchSleep)
+		if next, err := s.db.NextTaskDue(ctx, time.Since(began)); err == nil && next != nil {
+			wait = min(max(*next, 10*time.Millisecond), maxDispatchSleep)
 		}
 		if !timer.Stop() {
 			select {
@@ -343,6 +346,15 @@ func (s *Server) dispatchLoop(ctx context.Context) {
 			}
 		}
 		timer.Reset(wait)
+	}
+}
+
+// drain takes back a wake-up that hasn't been noticed yet, right before the
+// work it asks for is done anyway.
+func drain(wake chan struct{}) {
+	select {
+	case <-wake:
+	default:
 	}
 }
 
@@ -838,7 +850,7 @@ func (s *Server) SendHeartbeat(ctx context.Context, req *grpcapi.HeartbeatReques
 	s.mu.Lock()
 	worker, exists := s.workers[req.WorkerId]
 	if !exists || worker.Address != req.Address {
-		conn, err := grpc.NewClient(req.Address, s.opts.DialOptions...)
+		conn, err := s.opts.Dial(req.Address)
 		if err != nil {
 			s.mu.Unlock()
 			s.log.Error("Failed to connect to worker", "worker_id", req.WorkerId, "address", req.Address, "error", err)
@@ -929,6 +941,7 @@ func (s *Server) syncTasks(ctx context.Context, workerID uint32, tasks []*grpcap
 	}
 	s.mu.RUnlock()
 
+	slices.SortFunc(unknown, func(a, b held) int { return compareIDs(a.id, b.id) })
 	s.loseTasks(ctx, lost)
 	for _, h := range unknown {
 		var t *db.DispatchedTask

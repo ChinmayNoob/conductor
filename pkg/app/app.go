@@ -56,10 +56,12 @@ func RunCoordinator(ctx context.Context, cfg *config.Config) error {
 	hostname, _ := os.Hostname()
 
 	srv := coordinator.NewServer(database, coordinator.Options{
-		ID:            hostname + "/" + address,
-		Address:       address,
-		DSN:           db.WithUTC(cfg.DB.DSN()),
-		DialOptions:   dialOpts,
+		ID:      hostname + "/" + address,
+		Address: address,
+		Listen: func(ctx context.Context, notified func(string)) error {
+			return db.Listen(ctx, db.WithUTC(cfg.DB.DSN()), notified)
+		},
+		Dial:          grpcapi.Dial(dialOpts...),
 		PriorityAging: cfg.PriorityAging,
 		Retention:     cfg.Retention,
 	})

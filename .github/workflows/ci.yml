@@ -50,6 +50,8 @@ jobs:
           go-version-file: go.mod
       - run: go build ./...
       - run: go test -race -count=1 ./...
+      # Again without the race detector: only then does a seed repeat exactly.
+      - run: go test ./test/sim -count=1 -v -seeds 40
 
   e2e:
     name: end-to-end (${{ matrix.transport }})

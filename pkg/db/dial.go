@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"log/slog"
 	"net"
 	"strings"
 	"syscall"
@@ -42,8 +43,39 @@ func (d dialer) DialTimeout(network, address string, timeout time.Duration) (net
 	return d.DialContext(ctx, network, address)
 }
 
-// NewListener returns a listener for notifications that reconnects when its
-// connection is lost.
-func NewListener(dsn string, callback pq.EventCallbackType) *pq.Listener {
-	return pq.NewDialListener(dialer{}, dsn, time.Second, 10*time.Second, callback)
+// The channels Postgres notifies when something is stored that a leader has to
+// act on.
+const (
+	ChannelTasks     = "conductor_tasks"
+	ChannelSchedules = "conductor_schedules"
+	ChannelWebhooks  = "conductor_webhooks"
+)
+
+// Listen calls notified with the channel of each notification until ctx ends.
+// It reconnects when its connection is lost, and then calls notified with ""
+// because any notification may have been missed meanwhile.
+func Listen(ctx context.Context, dsn string, notified func(channel string)) error {
+	l := pq.NewDialListener(dialer{}, dsn, time.Second, 10*time.Second, func(ev pq.ListenerEventType, err error) {
+		if err != nil {
+			slog.Warn("Notification listener", "event", ev, "error", err)
+		}
+	})
+	defer l.Close()
+	for _, ch := range []string{ChannelTasks, ChannelSchedules, ChannelWebhooks} {
+		if err := l.Listen(ch); err != nil {
+			return err
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case n := <-l.Notify:
+			if n == nil { // reconnected
+				notified("")
+			} else {
+				notified(n.Channel)
+			}
+		}
+	}
 }

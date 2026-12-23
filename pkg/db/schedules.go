@@ -196,12 +196,13 @@ func (db *DB) TriggerSchedule(ctx context.Context, namespace, name string) (*Sch
 	return s, nil
 }
 
-// NextScheduleAt returns when the next enabled schedule is due, or nil.
-func (db *DB) NextScheduleAt(ctx context.Context) (*time.Time, error) {
-	var t *time.Time
-	err := db.q.QueryRowContext(ctx, `SELECT min(next_run_at) FROM schedules WHERE enabled`).Scan(&t)
+// NextScheduleDue returns how long it is until the next enabled schedule is
+// due, or nil without any. Postgres works it out, see NextTaskDue.
+func (db *DB) NextScheduleDue(ctx context.Context) (*time.Duration, error) {
+	d, err := scanSeconds(db.q.QueryRowContext(ctx,
+		`SELECT EXTRACT(EPOCH FROM min(next_run_at) - NOW())::float8 FROM schedules WHERE enabled`))
 	if err != nil {
 		return nil, fmt.Errorf("failed to find next schedule: %w", err)
 	}
-	return t, nil
+	return d, nil
 }

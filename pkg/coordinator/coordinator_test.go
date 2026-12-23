@@ -17,7 +17,7 @@ func newTestServer(workerIDs ...uint32) *Server {
 		workers:  make(map[uint32]*Worker),
 		inFlight: make(map[uuid.UUID]dispatchedTask),
 		wake:     make(chan struct{}, 1),
-		opts:     Options{DialOptions: []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}},
+		opts:     Options{Dial: grpcapi.Dial(grpc.WithTransportCredentials(insecure.NewCredentials()))},
 	}
 	s.writer.s = s
 	for _, id := range workerIDs {

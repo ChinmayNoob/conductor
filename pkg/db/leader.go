@@ -33,6 +33,10 @@ type Leader struct {
 type LeaderSession struct {
 	conn *sql.Conn
 	held bool // had the lock
+	// inUse has room for one: whoever uses the connection. A ping goes on
+	// after its caller has stopped waiting for it (see pingWithin in
+	// pkg/coordinator).
+	inUse chan struct{}
 }
 
 // leaderIdleTimeout is how long the lock outlives a leader whose host vanished
@@ -46,7 +50,7 @@ func (db *DB) NewLeaderSession(ctx context.Context) (*LeaderSession, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to open leader session: %w", err)
 	}
-	return &LeaderSession{conn: conn}, nil
+	return &LeaderSession{conn: conn, inUse: make(chan struct{}, 1)}, nil
 }
 
 // TryAcquire tries to take the leader lock without waiting.
@@ -69,12 +73,17 @@ func (s *LeaderSession) TryAcquire(ctx context.Context) (bool, error) {
 
 // Ping checks that the session (and so the lock) is still alive.
 func (s *LeaderSession) Ping(ctx context.Context) error {
+	s.inUse <- struct{}{}
+	defer func() { <-s.inUse }()
 	_, err := s.conn.ExecContext(ctx, `SELECT 1`)
 	return err
 }
 
-// Release gives up the lock and closes the session.
+// Release gives up the lock and closes the session. If a ping hangs, that
+// takes until its connection is given up (see peerTimeout).
 func (s *LeaderSession) Release() {
+	s.inUse <- struct{}{}
+	defer func() { <-s.inUse }() // a ping that comes too late gets an error
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if s.held {

@@ -24,18 +24,18 @@ const (
 
 // webhookLoop starts the runs of webhook events the API has stored.
 func (s *Server) webhookLoop(ctx context.Context) {
-	poll, prune := time.NewTicker(webhookPoll), time.NewTicker(time.Minute)
+	poll := time.NewTicker(webhookPoll)
 	defer poll.Stop()
-	defer prune.Stop()
+	lastPrune := time.Now()
 	for {
+		drain(s.wakeHooks)
 		for s.startDeliveries(ctx) == webhookBatch {
 		}
-		select {
-		case <-ctx.Done():
+		if !rouse(ctx, poll.C, s.wakeHooks) {
 			return
-		case <-poll.C:
-		case <-s.wakeHooks:
-		case <-prune.C:
+		}
+		if time.Since(lastPrune) >= time.Minute {
+			lastPrune = time.Now()
 			err := s.fenced(ctx, func(tx *db.DB) error {
 				_, err := tx.PruneDeliveries(ctx, keepDeliveries)
 				return err

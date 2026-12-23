@@ -126,6 +126,24 @@ func TestReleasedLeaderSessionIsNotReused(t *testing.T) {
 	}
 }
 
+// The leader pings from a goroutine of its own, which may get going only after
+// the session was given up.
+func TestPingAfterReleaseReturns(t *testing.T) {
+	db := testDB(t)
+	s := must[*LeaderSession](t)(db.NewLeaderSession(context.Background()))
+	s.Release()
+	result := make(chan error, 1)
+	go func() { result <- s.Ping(context.Background()) }()
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("a session that was given up still answers")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the ping waits forever")
+	}
+}
+
 func TestEpochFencing(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
@@ -211,9 +229,19 @@ func TestRebuildQueries(t *testing.T) {
 		t.Fatalf("dispatched = %+v", dispatched)
 	}
 
-	next := must[*time.Time](t)(db.NextDueAt(ctx))
-	if next == nil || time.Until(*next) < 59*time.Minute || time.Until(*next) > 61*time.Minute {
-		t.Fatalf("next due = %v, want about an hour from now", next)
+	next := must[*time.Duration](t)(db.NextTaskDue(ctx, 0))
+	if next == nil || *next < 59*time.Minute || *next > 61*time.Minute {
+		t.Fatalf("next due in %v, want about an hour", next)
+	}
+
+	// A task that has just come due counts for a round that began before that.
+	create(t, db, "just now", func(n *NewTask) { n.ScheduledAt = time.Now().Add(-10 * time.Second) })
+	next = must[*time.Duration](t)(db.NextTaskDue(ctx, time.Minute))
+	if next == nil || *next > 0 {
+		t.Fatalf("next due in %v, want a task that is due already", next)
+	}
+	if next = must[*time.Duration](t)(db.NextTaskDue(ctx, 0)); next == nil || *next < 59*time.Minute {
+		t.Fatalf("next due in %v, want about an hour: the other is not news", next)
 	}
 }
 

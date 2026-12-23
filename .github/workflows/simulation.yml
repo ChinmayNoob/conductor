@@ -1,0 +1,45 @@
+name: simulation
+
+# Nightly: hundreds of simulated clusters, each with a storm of its own (see
+# docs/adr/0005-simulation-testing.md). Pull requests run a dozen with the
+# unit tests. The first seed moves on every night, so no night repeats another.
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      from:
+        description: The first seed (empty to go on where the nights are)
+        required: false
+      seeds:
+        description: How many seeds
+        default: "300"
+
+permissions:
+  contents: read
+
+jobs:
+  simulate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      CONDUCTOR_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+      SEEDS: ${{ inputs.seeds || '300' }}
+      FROM: ${{ inputs.from }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Simulate
+        run: |
+          from="${FROM:-$((GITHUB_RUN_NUMBER * 1000))}"
+          go test ./test/sim -count=1 -v -timeout 55m -run TestSimulation -from "$from" -seeds "$SEEDS"

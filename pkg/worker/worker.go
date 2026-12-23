@@ -3,6 +3,7 @@
 package worker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -61,6 +63,7 @@ type Server struct {
 	kube        *kube        // nil if Kubernetes tasks aren't enabled
 	llm         llm.Provider // nil if no language model is configured
 	llmPrices   llm.Prices
+	execute     Executor
 	coordinator grpcapi.CoordinatorServiceClient
 	log         *slog.Logger
 
@@ -106,7 +109,14 @@ type Options struct {
 	LLM         llm.Provider
 	LLMPrices   llm.Prices
 	Coordinator grpcapi.CoordinatorServiceClient
+	// Execute, if set, runs every task in place of the worker's own executors.
+	Execute Executor
+	// Log is where the worker logs; nil is the default logger.
+	Log *slog.Logger
 }
+
+// Executor runs a task and returns its output and named outputs.
+type Executor func(ctx context.Context, task *grpcapi.TaskRequest) (output string, outputs map[string]string, err error)
 
 func NewServer(opts Options) *Server {
 	ctx, kill := context.WithCancelCause(context.Background())
@@ -118,7 +128,8 @@ func NewServer(opts Options) *Server {
 		maxOutput:   opts.MaxOutput,
 		env:         baseEnv(opts.PassEnv),
 		coordinator: opts.Coordinator,
-		log:         slog.Default(),
+		execute:     opts.Execute,
+		log:         cmp.Or(opts.Log, slog.Default()),
 		tasksCtx:    ctx,
 		killTasks:   kill,
 		running:     make(map[string]*runningTask),
@@ -311,21 +322,12 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 		res result
 		err error
 	)
-	switch task.Type {
-	case "", "shell":
-		res.output, res.outputs, err = runShell(ctx, task.Data, taskEnv(s.env, env), timeout, s.outputOf(task.TaskId))
-	case "http":
-		res.output, res.outputs, err = runHTTP(ctx, task.SpecJson, timeout, s.maxOutput)
-	case "container":
-		res.output, err = s.docker.run(ctx, task.TaskId, task.SpecJson, taskEnv(nil, env), timeout, s.maxOutput)
-	case "k8s":
-		res.output, res.outputs, err = s.kube.run(ctx, task.TaskId, task.Attempt, task.SpecJson, env, timeout, s.outputOf(task.TaskId))
-	case "llm":
-		res, err = s.runLLM(ctx, task.SpecJson, timeout, s.outputOf(task.TaskId))
-	case "mcp":
-		res, err = s.runMCP(ctx, task.TaskId, task.SpecJson, taskEnv(s.env, env), timeout)
-	default:
-		err = fmt.Errorf("unknown task type %q", task.Type)
+	if s.execute != nil {
+		taskCtx, cancel := context.WithTimeout(ctx, timeout)
+		res.output, res.outputs, err = s.execute(taskCtx, task)
+		cancel()
+	} else {
+		res, err = s.executeTask(ctx, task, env, timeout)
 	}
 
 	report := &grpcapi.UpdateTaskStatusRequest{
@@ -355,6 +357,27 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 	report.Outputs = text.CleanMap(report.Outputs)
 	release()
 	s.report(ctx, report)
+}
+
+// executeTask runs a task with the executor for its type.
+func (s *Server) executeTask(ctx context.Context, task *grpcapi.TaskRequest, env map[string]string, timeout time.Duration) (res result, err error) {
+	switch task.Type {
+	case "", "shell":
+		res.output, res.outputs, err = runShell(ctx, task.Data, taskEnv(s.env, env), timeout, s.outputOf(task.TaskId))
+	case "http":
+		res.output, res.outputs, err = runHTTP(ctx, task.SpecJson, timeout, s.maxOutput)
+	case "container":
+		res.output, err = s.docker.run(ctx, task.TaskId, task.SpecJson, taskEnv(nil, env), timeout, s.maxOutput)
+	case "k8s":
+		res.output, res.outputs, err = s.kube.run(ctx, task.TaskId, task.Attempt, task.SpecJson, env, timeout, s.outputOf(task.TaskId))
+	case "llm":
+		res, err = s.runLLM(ctx, task.SpecJson, timeout, s.outputOf(task.TaskId))
+	case "mcp":
+		res, err = s.runMCP(ctx, task.TaskId, task.SpecJson, taskEnv(s.env, env), timeout)
+	default:
+		err = fmt.Errorf("unknown task type %q", task.Type)
+	}
+	return res, err
 }
 
 func (s *Server) report(ctx context.Context, req *grpcapi.UpdateTaskStatusRequest) {
@@ -453,6 +476,10 @@ func (s *Server) sendHeartbeat(ctx context.Context) {
 		held = append(held, &grpcapi.HeldTask{TaskId: h.id, Attempt: h.attempt})
 	}
 	s.mu.Unlock()
+
+	slices.SortFunc(held, func(a, b *grpcapi.HeldTask) int {
+		return cmp.Or(strings.Compare(a.TaskId, b.TaskId), cmp.Compare(a.Attempt, b.Attempt))
+	})
 
 	_, err := s.coordinator.SendHeartbeat(ctx, &grpcapi.HeartbeatRequest{
 		WorkerId:        s.id,

@@ -152,12 +152,15 @@ func scanTask(row scanner) (*Task, error) {
 // CreateTask inserts a task. If the idempotency key was already used in the
 // namespace, it returns the existing task and created=false.
 func (db *DB) CreateTask(ctx context.Context, n NewTask) (task *Task, created bool, err error) {
-	if n.ScheduledAt.IsZero() {
-		n.ScheduledAt = time.Now()
+	// Without a time it is due now by Postgres' clock, which also decides when
+	// a task may run: by any other clock it could have to wait first. NOW()
+	// would be the same for all tasks of a transaction, and they are meant to
+	// run in the order they were created.
+	var scheduledAt, idemKey any
+	if !n.ScheduledAt.IsZero() {
+		// scheduled_at has no time zone; store UTC to match the session.
+		scheduledAt = n.ScheduledAt.UTC()
 	}
-	// scheduled_at has no time zone; store UTC to match the session.
-	n.ScheduledAt = n.ScheduledAt.UTC()
-	var idemKey any
 	if n.IdempotencyKey != "" {
 		idemKey = n.IdempotencyKey
 	}
@@ -166,12 +169,12 @@ func (db *DB) CreateTask(ctx context.Context, n NewTask) (task *Task, created bo
 		`INSERT INTO tasks (namespace, queue, type, data, spec, env, requirements, status, priority,
 		                    max_retries, retry_delay_seconds, timeout_seconds, scheduled_at,
 		                    idempotency_key, workflow_id, trace_parent, agent_run_id, agent_turn, agent_role, tool_call_id)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, 'QUEUED', $8, $9, $10, $11, $12, $13, $14, NULLIF($15, ''),
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, 'QUEUED', $8, $9, $10, $11, COALESCE($12, clock_timestamp()), $13, $14, NULLIF($15, ''),
 		         $16, NULLIF($17, 0), NULLIF($18, ''), NULLIF($19, ''))
 		 ON CONFLICT (namespace, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
 		 RETURNING `+taskColumns,
 		n.Namespace, n.Queue, n.Type, n.Data, jsonValue(n.Spec), n.Env, n.Requirements, n.Priority,
-		n.MaxRetries, n.RetryDelaySeconds, n.TimeoutSeconds, n.ScheduledAt, idemKey, n.WorkflowID, n.TraceParent,
+		n.MaxRetries, n.RetryDelaySeconds, n.TimeoutSeconds, scheduledAt, idemKey, n.WorkflowID, n.TraceParent,
 		n.AgentRunID, n.AgentTurn, n.AgentRole, n.ToolCallID,
 	))
 	if errors.Is(err, sql.ErrNoRows) && n.IdempotencyKey != "" {
@@ -823,7 +826,8 @@ func (db *DB) ListOverdueTasks(ctx context.Context, grace time.Duration) ([]Task
 	return db.listAttempts(ctx, "overdue",
 		`SELECT id, attempt FROM tasks
 		 WHERE status = 'STARTED'
-		   AND started_at + make_interval(secs => timeout_seconds + $1::float8) < NOW()`, grace.Seconds())
+		   AND started_at + make_interval(secs => timeout_seconds + $1::float8) < NOW()
+		 ORDER BY id`, grace.Seconds())
 }
 
 func (db *DB) listAttempts(ctx context.Context, what, query string, args ...any) ([]TaskAttempt, error) {
@@ -877,22 +881,42 @@ func (db *DB) ListDispatchedTasks(ctx context.Context) ([]DispatchedTask, error)
 	return out, rows.Err()
 }
 
-// NextDueAt returns when the earliest waiting task becomes due, or nil if
-// none is waiting for a future time. The dispatcher sleeps until then.
-func (db *DB) NextDueAt(ctx context.Context) (*time.Time, error) {
-	var t *time.Time
-	err := db.q.QueryRowContext(ctx,
-		`SELECT min(scheduled_at) FROM tasks
-		 WHERE status = 'QUEUED' AND picked_at IS NULL AND scheduled_at > NOW()`).Scan(&t)
+// NextTaskDue returns how long it is until the next waiting task is due, or
+// nil if none is waiting for a later time. The dispatcher sleeps that long.
+// Tasks that came due within the last `since` count too, with a duration
+// below zero: a round that began then may have missed them.
+//
+// It returns a duration, not a time, because Postgres decides what is due. A
+// clock that differs from its clock would wait too long, or ask again and
+// again for a task that isn't due yet.
+func (db *DB) NextTaskDue(ctx context.Context, since time.Duration) (*time.Duration, error) {
+	d, err := scanSeconds(db.q.QueryRowContext(ctx,
+		`SELECT EXTRACT(EPOCH FROM min(scheduled_at) - NOW()::timestamp)::float8 FROM tasks
+		 WHERE status = 'QUEUED' AND picked_at IS NULL AND scheduled_at > NOW() - make_interval(secs => $1)`,
+		since.Seconds()))
 	if err != nil {
 		return nil, fmt.Errorf("failed to find next due task: %w", err)
 	}
-	if t != nil {
-		// scheduled_at has no time zone and holds UTC.
-		u := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
-		t = &u
+	return d, nil
+}
+
+// scanSeconds reads a number of seconds, or NULL.
+func scanSeconds(row *sql.Row) (*time.Duration, error) {
+	var seconds *float64
+	if err := row.Scan(&seconds); err != nil || seconds == nil {
+		return nil, err
 	}
-	return t, nil
+	d := time.Duration(*seconds * float64(time.Second))
+	return &d, nil
+}
+
+// Now returns the time by Postgres' clock; within a transaction, when it began.
+func (db *DB) Now(ctx context.Context) (time.Time, error) {
+	var t time.Time
+	if err := db.q.QueryRowContext(ctx, `SELECT NOW()`).Scan(&t); err != nil {
+		return t, fmt.Errorf("failed to ask for the time: %w", err)
+	}
+	return t.UTC(), nil
 }
 
 // ListUnstartedTasks returns tasks picked at least age ago that aren't known
@@ -900,7 +924,8 @@ func (db *DB) NextDueAt(ctx context.Context) (*time.Time, error) {
 func (db *DB) ListUnstartedTasks(ctx context.Context, age time.Duration) ([]TaskAttempt, error) {
 	return db.listAttempts(ctx, "unstarted",
 		`SELECT id, attempt FROM tasks
-		 WHERE status = 'QUEUED' AND picked_at < NOW() - make_interval(secs => $1)`, age.Seconds())
+		 WHERE status = 'QUEUED' AND picked_at < NOW() - make_interval(secs => $1)
+		 ORDER BY id`, age.Seconds())
 }
 
 // prefixColumns qualifies each column in a comma-separated list with table.

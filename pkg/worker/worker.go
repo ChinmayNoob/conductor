@@ -22,6 +22,7 @@ import (
 	"github.com/ChinmayNoob/conductor/pkg/metrics"
 	"github.com/ChinmayNoob/conductor/pkg/text"
 	"github.com/ChinmayNoob/conductor/pkg/tracing"
+	"github.com/ChinmayNoob/conductor/pkg/workflow"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -65,6 +66,7 @@ type Server struct {
 	llm         llm.Provider // nil if no language model is configured
 	llmPrices   llm.Prices
 	execute     Executor
+	program     ProgramExecutor
 	coordinator grpcapi.CoordinatorServiceClient
 	log         *slog.Logger
 
@@ -114,12 +116,18 @@ type Options struct {
 	Coordinator grpcapi.CoordinatorServiceClient
 	// Execute, if set, runs every task in place of the worker's own executors.
 	Execute Executor
+	// ExecuteProgram, if set along with it, runs the programs of sandbox tasks.
+	ExecuteProgram ProgramExecutor
 	// Log is where the worker logs; nil is the default logger.
 	Log *slog.Logger
 }
 
 // Executor runs a task and returns its output and named outputs.
 type Executor func(ctx context.Context, task *grpcapi.TaskRequest) (output string, outputs map[string]string, err error)
+
+// ProgramExecutor runs the program of a sandbox task and returns what it did
+// and the files it left. An error means that it didn't get to run.
+type ProgramExecutor func(ctx context.Context, task *grpcapi.TaskRequest) (*workflow.SandboxResult, []*grpcapi.File, error)
 
 func NewServer(opts Options) *Server {
 	ctx, kill := context.WithCancelCause(context.Background())
@@ -132,6 +140,7 @@ func NewServer(opts Options) *Server {
 		env:         baseEnv(opts.PassEnv),
 		coordinator: opts.Coordinator,
 		execute:     opts.Execute,
+		program:     opts.ExecuteProgram,
 		log:         cmp.Or(opts.Log, slog.Default()),
 		tasksCtx:    ctx,
 		killTasks:   kill,
@@ -341,7 +350,16 @@ func (s *Server) run(ctx context.Context, task *grpcapi.TaskRequest) {
 	)
 	if s.execute != nil {
 		taskCtx, cancel := context.WithTimeout(ctx, timeout)
-		res.output, res.outputs, err = s.execute(taskCtx, task)
+		if s.program != nil && task.Type == workflow.TypeSandbox {
+			var did *workflow.SandboxResult
+			var files []*grpcapi.File
+			if did, files, err = s.program(taskCtx, task); err == nil {
+				res, err = programResult(task.TaskId, did, files)
+				res.output = did.Stdout + did.Stderr
+			}
+		} else {
+			res.output, res.outputs, err = s.execute(taskCtx, task)
+		}
 		cancel()
 	} else {
 		res, err = s.executeTask(ctx, task, env, timeout)

@@ -283,8 +283,7 @@ func (s *sandbox) run(ctx context.Context, task *grpcapi.TaskRequest, env map[st
 	}
 	if stopped != "" {
 		r.ExitCode = 137 // as of any killed process
-		res.sandbox = &sandboxRun{result: r}
-		return res, permanent(errors.New(stopReason(stopped, limits)))
+		return programResult(task.TaskId, r, nil)
 	}
 	left, err := box.collect(ctx, limits.DiskBytes)
 	if err != nil {
@@ -294,19 +293,31 @@ func (s *sandbox) run(ctx context.Context, task *grpcapi.TaskRequest, env map[st
 	for _, f := range left.files {
 		r.Files = append(r.Files, workflow.SandboxFile{Path: f.Path, Size: int64(len(f.Content))})
 	}
-	res.sandbox = &sandboxRun{result: r, files: left.files}
-	if code != 0 {
-		return res, permanent(fmt.Errorf("the program exited with status %d", code))
+	if res, err = programResult(task.TaskId, r, left.files); err != nil {
+		return res, err
 	}
-	res.outputs = parseOutputs(left.outputs)
-	if res.outputs == nil {
-		res.outputs = make(map[string]string)
+	for k, v := range parseOutputs(left.outputs) {
+		if k != "stdout" && k != "files" { // those aren't the program's to say
+			res.outputs[k] = v
+		}
 	}
-	delete(res.outputs, "stdout")
-	if stdout.total <= maxStream {
-		res.outputs["stdout"] = strings.TrimRight(stdout.String(), "\r\n")
+	if stdout.total > maxStream {
+		delete(res.outputs, "stdout") // rather none than half of it
 	}
-	res.outputs["files"] = task.TaskId // never the program's own word: files_from trusts it
+	return res, nil
+}
+
+// programResult is what becomes of a task when its program did r. Trying again
+// wouldn't change what a program does.
+func programResult(taskID string, r *workflow.SandboxResult, files []*grpcapi.File) (res result, err error) {
+	res.sandbox = &sandboxRun{result: r, files: files}
+	if r.Stopped != "" {
+		return res, permanent(errors.New(stopReason(r.Stopped, *r.Limits)))
+	}
+	if r.ExitCode != 0 {
+		return res, permanent(fmt.Errorf("the program exited with status %d", r.ExitCode))
+	}
+	res.outputs = map[string]string{"stdout": strings.TrimRight(r.Stdout, "\r\n"), "files": taskID}
 	return res, nil
 }
 

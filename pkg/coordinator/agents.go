@@ -23,11 +23,11 @@ import (
 //
 // An agent step's run lives in agent_runs: its conversation, turn and
 // phase. Each turn is one model call (an llm task) and then the tool calls
-// the model asked for (one shell, mcp or sandbox task each). With MCP servers, a run
-// first asks them for their tools, and keeps the answer: its tools never
-// change under it. advanceAgent moves a run along
-// whenever one of its tasks finishes; it is idempotent and runs under the
-// run's row lock, so the sweep can call it after a failover too.
+// the model asked for (one shell, mcp or sandbox task each). With MCP servers,
+// a run first asks them for their tools, and keeps the answer: its tools never
+// change under it. advanceAgent moves a run along whenever one of its tasks
+// finishes; it is idempotent and runs under the run's row lock, so the sweep
+// can call it after a failover too.
 //
 // Nothing is ever repeated: a task's idempotency key is its place in the run
 // (agent:<run>:<turn>:<call>), so re-creating one returns the existing
@@ -260,10 +260,10 @@ func (s *Server) advanceAgent(ctx context.Context, runID uuid.UUID) {
 	var finished *uuid.UUID // the workflow to reconcile when the run ends
 	var toKill []uuid.UUID
 	var spans []tracing.Finished
-	created := false
+	created, again := false, false
 
 	advance := func(tx *db.DB) error {
-		finished, toKill, spans, created = nil, nil, nil, false // a transaction run again starts over
+		finished, toKill, spans, created, again = nil, nil, nil, false, false // a transaction run again starts over
 		run, err := tx.LockAgentRun(ctx, runID)
 		if err != nil || run == nil || run.Status != "RUNNING" {
 			return err
@@ -430,6 +430,7 @@ func (s *Server) advanceAgent(ctx context.Context, runID uuid.UUID) {
 			}
 			run.ToolCalls += len(reply.ToolCalls)
 			run.Phase = db.AgentAct
+			again = !created // no task will finish: the model can be told right away
 			log.Info("Agent calling tools", "turn", run.Turn, "calls", len(reply.ToolCalls))
 			return save()
 
@@ -515,6 +516,9 @@ func (s *Server) advanceAgent(ctx context.Context, runID uuid.UUID) {
 	}
 	if finished != nil {
 		s.reconcile(ctx, *finished)
+	}
+	if again {
+		s.advanceAgent(ctx, runID)
 	}
 }
 

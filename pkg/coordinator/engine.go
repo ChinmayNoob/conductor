@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"math"
 	"slices"
 	"time"
@@ -73,34 +72,35 @@ func (s *Server) startWorkflow(ctx context.Context, q *db.DB, ns, name string, v
 	if err != nil {
 		return uuid.Nil, false, status.Error(codes.InvalidArgument, "invalid workflow input: "+err.Error())
 	}
-	normalized, err := json.Marshal(inputs)
-	if err != nil {
-		return uuid.Nil, false, status.Error(codes.Internal, err.Error())
-	}
-
-	names := make([]string, len(def.Steps))
-	for i, st := range def.Steps {
-		names[i] = st.Name
-	}
-	// Every step's spans join this one's trace.
-	ctx, span := tracing.Start(ctx, "workflow "+name, trace.WithAttributes(attribute.String("conductor.workflow", name)))
-	defer span.End()
-	wf, created, err := q.CreateWorkflow(ctx, db.NewWorkflow{
+	return s.createRun(ctx, q, def, inputs, db.NewWorkflow{
 		Namespace:         ns,
 		Name:              name,
 		DefinitionVersion: stored.Version,
 		Definition:        stored.Spec,
-		Input:             normalized,
-		Steps:             names,
 		IdempotencyKey:    idemKey,
-		TraceParent:       tracing.TraceParent(ctx),
 	})
+}
+
+// createRun stores a new run, once it is known what it is to do.
+func (s *Server) createRun(ctx context.Context, q *db.DB, def *workflow.Definition, inputs map[string]string, n db.NewWorkflow) (uuid.UUID, bool, error) {
+	var err error
+	if n.Input, err = json.Marshal(inputs); err != nil {
+		return uuid.Nil, false, status.Error(codes.Internal, err.Error())
+	}
+	for _, st := range def.Steps {
+		n.Steps = append(n.Steps, st.Name)
+	}
+	// Every step's spans join this one's trace.
+	ctx, span := tracing.Start(ctx, "workflow "+n.Name, trace.WithAttributes(attribute.String("conductor.workflow", n.Name)))
+	defer span.End()
+	n.TraceParent = tracing.TraceParent(ctx)
+	wf, created, err := q.CreateWorkflow(ctx, n)
 	if err != nil {
-		s.log.Error("Failed to create workflow", "name", name, "error", err)
+		s.log.Error("Failed to create workflow", "name", n.Name, "error", err)
 		return uuid.Nil, false, internalError{"failed to create workflow", err}
 	}
 	if created {
-		s.log.Info("Workflow started", "workflow_id", wf.ID, "name", name, "version", stored.Version, "steps", len(names))
+		s.log.Info("Workflow started", "workflow_id", wf.ID, "name", n.Name, "version", n.DefinitionVersion, "steps", len(n.Steps))
 	}
 	return wf.ID, created, nil
 }
@@ -195,6 +195,7 @@ func (s *Server) reconcileNow(ctx context.Context, wfID uuid.UUID) {
 					CompensationStatus: st.CompensationStatus,
 					Error:              st.TaskError,
 					Cancelling:         st.CancelRequested,
+					Inherited:          st.InheritedFrom != nil,
 				}
 				outputs[st.Name] = st.Outputs
 				if !def.IsFanOut(st.Name) || st.Status == workflow.StepPending {
@@ -228,9 +229,20 @@ func (s *Server) reconcileNow(ctx context.Context, wfID uuid.UUID) {
 				return tx.TouchWorkflow(ctx, wf.ID)
 			}
 
-			for _, name := range slices.Sorted(maps.Keys(plan.SetStep)) {
-				st := plan.SetStep[name]
-				if err := tx.UpdateStepStatus(ctx, byName[name].ID, db.StepStatus(st)); err != nil {
+			// In the steps' order, and items before their step: the history
+			// shows them one after the other, and a step that completed has no
+			// item left that runs.
+			for _, st := range states {
+				if f := fanOuts[st.Name]; f != nil {
+					if err := tx.SetItemStatuses(ctx, st.ID, f.plan.Set); err != nil {
+						return err
+					}
+				}
+				next, ok := plan.SetStep[st.Name]
+				if !ok {
+					continue
+				}
+				if err := tx.UpdateStepStatus(ctx, st.ID, db.StepStatus(next)); err != nil {
 					return err
 				}
 			}

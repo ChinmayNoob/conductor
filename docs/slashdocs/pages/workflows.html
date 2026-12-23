@@ -191,8 +191,43 @@ conductorctl workflow start order_pipeline -version 3 -input '{"order_id": "B7"}
 conductorctl workflow get RUN_ID                  # status, each step, outputs, errors
 conductorctl workflow watch [-logs] RUN_ID        # follow it live; -logs also prints what its steps write
 conductorctl workflow cancel RUN_ID               # cancel running steps, compensate completed ones
+conductorctl workflow history RUN_ID              # everything that happened, in order
+conductorctl workflow fork RUN_ID -from STEP      # a new run that goes on from a step
 conductorctl workflow list -limit 20</code></pre>
     <p>A run started with an idempotency key (<code>-key</code>) is created once: starting it again with the same key returns the first run. The dashboard draws each run as a diagram that changes while you look: running steps with their latest output, green steps done, the failed step marked with its error, and compensation drawn back along the route.</p>
+
+    <h2 id="history">Going back in a run</h2>
+    <p>Conductor records every change of a run in the transaction that makes it: steps, the items of a list, each attempt of a task with its worker and its error, waits, decisions and compensation. Every entry has a number, and the run can be shown as it was right after any of them.</p>
+<pre><code>conductorctl workflow history RUN_ID                # ! marks failures and retries
+conductorctl workflow history RUN_ID -step ship     # one step only
+conductorctl workflow get RUN_ID -at 16             # the run after entry 16
+conductorctl workflow items RUN_ID print -at 40     # a step's items after entry 40</code></pre>
+    <p>On a run's page in the dashboard the history is a tape under the diagram, with marks where something failed, was tried again or was undone. Move along it with the pointer or play it, and the diagram, the step and its items show that moment. The keys <kbd>←</kbd> and <kbd>→</kbd> go one entry back or forward, with <kbd>Shift</kbd> to the next mark, and <kbd>End</kbd> returns to the present. A run that is still going keeps following the present until you move.</p>
+    <ul>
+      <li>An entry's number is unique but not consecutive: other runs use the same sequence.</li>
+      <li>Outputs a step had stored are shown for every moment after it completed. What a task had written while it ran, and an agent's conversation, are shown only as they are now.</li>
+      <li>Runs that had finished before the upgrade that brought the history have none, and say so. For those that were going on, it begins with the upgrade.</li>
+    </ul>
+
+    <h2 id="fork">Going on from a step: forks</h2>
+    <p>A finished run can be continued as a new run, from a step you choose. That step and everything after it run anew. Every other step that had completed keeps its result and doesn't run again.</p>
+<pre><code>conductorctl workflow fork RUN_ID -from ship                             # try the same again
+conductorctl workflow fork RUN_ID -from ship -input '{"country": "NL"}'  # change some inputs, keep the others
+conductorctl workflow fork RUN_ID -from ship -version 4                  # with another version of the definition</code></pre>
+    <div class="table-wrap"><table>
+      <thead><tr><th>What</th><th>In the fork</th></tr></thead>
+      <tbody>
+        <tr><td>Steps that were undone</td><td>Run again, and so does everything that depends on them: their work is gone. Steps without a <code>compensate</code> had nothing to undo and are kept.</td></tr>
+        <tr><td>Compensation</td><td>If the fork fails it undoes what it did itself, never a step it took over. That work belongs to the original run.</td></tr>
+        <tr><td><code>for_each</code></td><td>Kept or run as a whole. A list of which some items failed starts over.</td></tr>
+        <tr><td>Approvals and signals</td><td>Kept with the decision or the data they got. One that runs anew asks, or waits, again.</td></tr>
+        <tr><td>Agents</td><td>Kept with their answer. One that runs anew begins a new conversation.</td></tr>
+        <tr><td>Version</td><td>The original's own unless you name one, also if there are newer ones.</td></tr>
+        <tr><td>Quotas and budgets</td><td>Like any new run; the model calls of kept steps don't count again.</td></tr>
+      </tbody>
+    </table></div>
+    <p>A fork is refused if a kept step wouldn't fit it: because it used an input you change, or because it does something else in the version you chose. The error names the step; fork from it, or from one before it. Conductor finds inputs a step mentions, as <code>${{ inputs.x }}</code> or <code>$INPUT_X</code>. It can't look into a script the step calls, so if such a script reads an input you change, fork from that step yourself.</p>
+    <p>A run that is still going can't be forked, since it might undo the work the fork builds on: cancel it first, or wait. The original and its forks link to each other. A fork doesn't need the original any more once it has started, so <a href="{{link:operations#retention}}">retention</a> may delete it.</p>
 
     <h2 id="python">Workflows in Python</h2>
     <p>A definition can also be written in Python, with the package in <code>sdk/python</code>. <code>Workflow</code> has a method per step type and gives the same definition as the YAML; the steps still run on Conductor's workers, not in your Python process.</p>

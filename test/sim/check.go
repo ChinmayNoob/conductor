@@ -50,7 +50,7 @@ func (w *World) check(u *users, wishes []*wish, events []event, defs []definitio
 
 	// What users were told holds.
 	for _, x := range wishes {
-		isRun := x.path == "/v1/workflows"
+		isRun := x.isRun()
 		switch {
 		case x.id == "":
 			if late {
@@ -149,6 +149,8 @@ func (w *World) check(u *users, wishes []*wish, events []event, defs []definitio
 	w.checkBusy(broken)
 	w.checkSchedule(broken)
 	w.checkSagas(broken, defs, runStatus, func(id string) []*execution { return byTask[id] })
+	w.checkForks(broken, defs)
+	w.checkHistory(broken)
 	return out
 }
 
@@ -199,21 +201,23 @@ func (w *World) checkSchedule(broken func(rule, subject, format string, args ...
 // one that doesn't leaves nothing behind that could have been undone.
 func (w *World) checkSagas(broken func(rule, subject, format string, args ...any), defs []definition, runStatus map[string]string, executions func(task string) []*execution) {
 	type stepRow struct {
-		status string
-		do     []string // task IDs
-		undo   []string
+		status    string
+		do        []string // task IDs
+		undo      []string
+		inherited bool // another run did it
 	}
 	runs := make(map[string]map[string]*stepRow)
 	name := make(map[string]string)
 	for _, row := range w.query(`SELECT s.workflow_id::text, w.type, s.name, s.status::text, COALESCE(s.task_id::text, ''), COALESCE(s.compensation_task_id::text, ''),
 		COALESCE((SELECT string_agg(COALESCE(i.task_id::text, ''), ',' ORDER BY item_index) FROM workflow_step_items i WHERE i.step_id = s.id AND i.status IN ('COMPLETED', 'COMPENSATED', 'COMPENSATION_FAILED')), ''),
-		COALESCE((SELECT string_agg(COALESCE(i.compensation_task_id::text, ''), ',' ORDER BY item_index) FROM workflow_step_items i WHERE i.step_id = s.id AND i.status IN ('COMPLETED', 'COMPENSATED', 'COMPENSATION_FAILED')), '')
+		COALESCE((SELECT string_agg(COALESCE(i.compensation_task_id::text, ''), ',' ORDER BY item_index) FROM workflow_step_items i WHERE i.step_id = s.id AND i.status IN ('COMPLETED', 'COMPENSATED', 'COMPENSATION_FAILED')), ''),
+		(s.inherited_from IS NOT NULL)::int::text
 		FROM workflow_steps s JOIN workflows w ON w.id = s.workflow_id ORDER BY s.workflow_id, s.step_number`) {
 		if runs[row[0]] == nil {
 			runs[row[0]] = make(map[string]*stepRow)
 		}
 		name[row[0]] = row[1]
-		st := &stepRow{status: row[3]}
+		st := &stepRow{status: row[3], inherited: row[8] == "1"}
 		if row[4] != "" {
 			st.do, st.undo = []string{row[4]}, []string{row[5]}
 		}
@@ -266,7 +270,7 @@ func (w *World) checkSagas(broken func(rule, subject, format string, args ...any
 				case "PENDING", "RUNNING", "COMPENSATING":
 					broken("saga", id, "the run is %s, but step %s is still %s", runStatus[id], s.name, st.status)
 				case "COMPLETED":
-					if s.compensate {
+					if s.compensate && !st.inherited {
 						broken("saga", id, "the run is %s, but step %s was never undone", runStatus[id], s.name)
 					}
 				}
@@ -286,5 +290,72 @@ func (w *World) checkSagas(broken func(rule, subject, format string, args ...any
 				}
 			}
 		}
+	}
+}
+
+// checkForks: a fork takes over what still stands of the run it came from,
+// except the step it starts from and what builds on that. It does the rest
+// itself, and leaves the work it took over alone.
+func (w *World) checkForks(broken func(rule, subject, format string, args ...any), defs []definition) {
+	type key struct{ run, step string }
+	type row struct{ status, inherited, outputs, work string }
+	steps := make(map[key]row)
+	for _, r := range w.query(`SELECT s.workflow_id::text, s.name, s.status::text, COALESCE(s.inherited_from::text, ''), COALESCE(t.outputs, s.step_outputs, '{}')::text,
+		(num_nonnulls(s.task_id, s.compensation_task_id) + (SELECT count(*) FROM workflow_step_items i WHERE i.step_id = s.id))::text
+		FROM workflow_steps s LEFT JOIN tasks t ON t.id = s.task_id`) {
+		steps[key{r[0], r[1]}] = row{r[2], r[3], r[4], r[5]}
+	}
+	for _, r := range w.query(`SELECT id::text, type, forked_from::text, forked_at FROM workflows WHERE forked_from IS NOT NULL ORDER BY id`) {
+		id, from, at := r[0], r[2], r[3]
+		d := defs[slices.IndexFunc(defs, func(d definition) bool { return d.name == r[1] })]
+		again := make(map[string]bool) // steps come after what they build on
+		for _, s := range d.steps {
+			before, now := steps[key{from, s.name}], steps[key{id, s.name}]
+			stands := before.status == "COMPLETED" || before.status == "COMPENSATED" && !s.compensate
+			again[s.name] = s.name == at || !stands || slices.ContainsFunc(s.after, func(a string) bool { return again[a] })
+			switch {
+			case again[s.name] && now.inherited != "":
+				broken("fork", id, "forked at %s, but took over %s from %s", at, s.name, from)
+			case again[s.name]:
+			case now.inherited != from:
+				broken("fork", id, "forked at %s, but did %s again, which stood", at, s.name)
+			case now.status != "COMPLETED" || now.work != "0":
+				broken("fork", id, "step %s was done by %s, but here it is %s, with work of its own: %s", s.name, from, now.status, now.work)
+			case now.outputs != before.outputs:
+				broken("fork", id, "step %s came to %s, but the fork has %s", s.name, before.outputs, now.outputs)
+			}
+		}
+	}
+}
+
+// checkHistory: what a run's history says last about each thing is what the
+// tables say, so nothing went unrecorded.
+func (w *World) checkHistory(broken func(rule, subject, format string, args ...any)) {
+	for _, r := range w.query(`
+		WITH things AS (
+			SELECT id AS run, 'run' AS kind, id::text AS thing, status::text AS is FROM workflows
+			UNION ALL SELECT workflow_id, 'step', id::text, status::text FROM workflow_steps
+			UNION ALL SELECT workflow_id, 'item', step_id || '/' || item_index, status FROM workflow_step_items
+			UNION ALL SELECT workflow_id, 'task', id::text, status || ' ' || attempt FROM tasks WHERE workflow_id IS NOT NULL
+		), last AS (
+			SELECT DISTINCT ON (kind, thing) kind, thing, was FROM (
+				SELECT id, split_part(event, '.', 1) AS kind,
+					CASE split_part(event, '.', 1) WHEN 'run' THEN workflow_id::text WHEN 'step' THEN step_id::text
+						WHEN 'item' THEN step_id || '/' || item_index WHEN 'task' THEN task_id::text END AS thing,
+					status || CASE WHEN event LIKE 'task.%' THEN ' ' || attempt ELSE '' END AS was
+				FROM workflow_history WHERE status IS NOT NULL) h
+			WHERE thing IS NOT NULL ORDER BY kind, thing, id DESC
+		)
+		SELECT things.run::text, things.kind, things.thing, things.is, COALESCE(last.was, 'PENDING')
+		FROM things LEFT JOIN last USING (kind, thing)
+		WHERE things.is <> COALESCE(last.was, 'PENDING') ORDER BY 1, 2, 3 LIMIT 5`) {
+		broken("history", r[0], "%s %s is %s, but its history ends with %s", r[1], r[2], r[3], r[4])
+	}
+	// The end alone wouldn't show that something on the way is missing.
+	for _, r := range w.query(`
+		SELECT t.workflow_id::text, t.id::text, t.retry_count::text, count(h.id)::text
+		FROM tasks t LEFT JOIN workflow_history h ON h.workflow_id = t.workflow_id AND h.task_id = t.id AND h.event = 'task.retrying'
+		WHERE t.workflow_id IS NOT NULL GROUP BY t.workflow_id, t.id, t.retry_count HAVING count(h.id) <> t.retry_count ORDER BY 1, 2 LIMIT 5`) {
+		broken("history", r[0], "task %s was retried %s times, its history has %s", r[1], r[2], r[3])
 	}
 }

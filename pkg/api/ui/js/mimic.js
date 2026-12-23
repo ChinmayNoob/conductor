@@ -160,12 +160,14 @@ function section(st, p, onSelect) {
     el,
     update(now, selected, words, moving) {
       const lamp = lampOf(now.status);
-      el.setAttribute("class", "section" + (selected ? " sel" : ""));
-      el.setAttribute("aria-label", `Step ${now.name}: ${lamp.label}`);
-      title.textContent = `${now.name} · ${lamp.label}`;
+      // A fork's inherited steps are done, but not by this run.
+      const label = now.inherited_from ? "Kept" : lamp.label;
+      el.setAttribute("class", "section" + (selected ? " sel" : "") + (now.inherited_from ? " kept" : ""));
+      el.setAttribute("aria-label", `Step ${now.name}: ${label}` + (selected ? ", selected" : ""));
+      title.textContent = `${now.name} · ${label}`;
       halo.setAttribute("class", `halo ${lamp.color || "off"}`);
       bulb.setAttribute("class", `bulb ${lamp.color}${lamp.live ? " live" : ""}`);
-      sub.textContent = (agent(now) || lamp.label + progress(now)).toUpperCase();
+      sub.textContent = (agent(now) || label + progress(now)).toUpperCase();
       items.replaceChildren(...(now.items ? bar(p, now.items) : []));
       said.textContent = lamp.live ? lastWords(words) : "";
       if (moving && now.status !== status && lamp.color) {

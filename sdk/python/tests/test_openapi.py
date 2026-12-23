@@ -214,10 +214,13 @@ CALLS: dict[str, Callable[[Any], object]] = {
     "getDefinition": lambda c: c.workflows.get("x", version=1),
     "startWorkflow": lambda c: c.runs.start("w", {}, version=1, idempotency_key="k"),
     "getWorkflow": lambda c: c.runs.get("x"),
+    "getWorkflowAt": lambda c: c.runs.get("x", at=1),
+    "listWorkflowHistory": lambda c: c.runs.history("x", after=1, limit=1),
+    "forkWorkflow": lambda c: c.runs.fork("x", "s", {}, version=1, idempotency_key="k"),
     "listWorkflows": lambda c: c.runs.list(workflow="w", status="FAILED", limit=1),
     "cancelWorkflow": lambda c: c.runs.cancel("x"),
     "watchWorkflow": lambda c: next(c.runs.follow("x")),
-    "listStepItems": lambda c: c.runs.items("x", "x"),
+    "listStepItems": lambda c: c.runs.items("x", "x", at=1),
     "listApprovals": lambda c: c.runs.approvals(),
     "approveStep": lambda c: c.runs.approve("x", "x", "c"),
     "rejectStep": lambda c: c.runs.reject("x", "x", "c"),
@@ -285,7 +288,7 @@ def test_requests_match_the_description(make_client: MakeClient, operation: str)
     CALLS[operation](make_client(handler=answer))
     (request,) = requests
     assert request.method == method
-    assert re.fullmatch(re.sub(r"\{\w+\}", "x", path), request.url.path)
+    assert request.url.path == re.sub(r"\{\w+\}", "x", path.replace("{seq}", "1"))
 
     query = {p["name"] for p in op.get("parameters", []) if p.get("in") == "query"}
     assert set(request.url.params) == query - set(QUERY_LEFT_OUT.get(operation, {}))
@@ -352,7 +355,7 @@ def sample(schema: dict[str, Any]) -> Any:
 
 
 # Where a model has another name than the schema.
-RENAMED = {"Run": "Workflow", "Definition": "StoredDefinition"}
+RENAMED = {"Run": "Workflow", "Definition": "StoredDefinition", "History": "WorkflowHistory"}
 NOT_DESCRIBED = {"TaskOutput": "comes in the event stream, which OpenAPI can't describe"}
 MODELS = {n: m for n, m in vars(models).items() if dataclasses.is_dataclass(m) and n not in NOT_DESCRIBED}
 

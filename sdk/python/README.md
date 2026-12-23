@@ -45,7 +45,7 @@ with Client() as client:
 |---|---|
 | `client.tasks` | `submit` `get` `list` `wait` `logs` `follow_logs` `attempts` `cancel` `requeue` `dead_letter` |
 | `client.workflows` | `apply` `list` `get` `get_yaml` |
-| `client.runs` | `start` `get` `list` `wait` `follow` `cancel` `items` `approvals` `approve` `reject` `signal` |
+| `client.runs` | `start` `get` `list` `wait` `follow` `cancel` `history` `fork` `items` `approvals` `approve` `reject` `signal` |
 | `client.agent_runs` | `get` |
 | `client.schedules` | `create` `put` `list` `get` `delete` `pause` `resume` `trigger` |
 | `client.webhooks` | `create` `update` `list` `get` `delete` `pause` `resume` `events` `event` `replay` |
@@ -80,6 +80,16 @@ for event in client.runs.follow(run.id):
 ```
 
 When the connection breaks, it connects again and leaves out what you already have. A new connection starts with what running tasks have written so far and what ended in the ten seconds before. What ended earlier than that is missing here; `client.tasks.logs(task_id)` has all of it. Pieces of tasks that run at the same time are mixed, and `event.task_id` tells them apart.
+
+**Looking back.** `runs.history` lists what happened to a run, attempt by attempt, and `runs.get(run_id, at=seq)` shows the run as it was right after one of those entries. `runs.fork` starts a new run from a step of a finished one. The other steps that had completed keep their results:
+
+```python
+for entry in client.runs.history(run.id, limit=1000).entries:
+    print(entry.seq, entry.at, entry.text)
+
+fixed = client.workflows.apply(wf)
+run = client.runs.fork(run.id, "charge_card", version=fixed.version)
+```
 
 ## Workflows
 

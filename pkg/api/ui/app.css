@@ -244,8 +244,11 @@ th.num { text-align: right; }
 .banner .title { display: block; font-weight: 650; margin-bottom: 4px; }
 
 /* ---- The mimic diagram: a workflow run drawn as a signal-box panel ---- */
-.mimic { background: var(--plate); border-radius: var(--radius); padding: 22px 18px 18px; overflow-x: auto; }
-.mimic svg { display: block; margin: 0 auto; }
+.mimic { background: var(--plate); border-radius: var(--radius); padding: 22px 18px 18px; transition: box-shadow 0.2s; color-scheme: dark; }
+/* The board has a blue edge while it shows the past. */
+.mimic.past { box-shadow: 0 0 0 2px var(--blue); }
+.mimic-map { overflow-x: auto; }
+.mimic-map svg { display: block; margin: 0 auto; }
 .mimic .track { fill: none; stroke: #3d4c56; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
 /* The route lies on the track, and grows along it when it is set. */
 .mimic .route { fill: none; stroke: var(--green); stroke-width: 5; stroke-linejoin: round; stroke-dasharray: 100; stroke-dashoffset: 100; transition: stroke-dashoffset 0.6s ease-out; }
@@ -256,6 +259,8 @@ th.num { text-align: right; }
 @keyframes reverse { to { stroke-dashoffset: 9; } }
 .mimic .section rect { fill: #17222a; stroke: #3d4c56; stroke-width: 1.5; rx: 5; }
 .mimic .section.sel rect { stroke: var(--blue); stroke-width: 2.5; }
+/* Work a fork took over: another run did it. */
+.mimic .section.kept rect:first-of-type { stroke-dasharray: 5 4; }
 .mimic .section { cursor: pointer; }
 .mimic .section:focus-visible { outline: none; }
 .mimic .section:focus-visible rect { stroke: var(--blue); stroke-width: 2.5; }
@@ -271,17 +276,83 @@ th.num { text-align: right; }
 .mimic .ring.violet { stroke: var(--violet); }
 @keyframes ring { from { opacity: 0.9; } to { opacity: 0; transform: scale(3.2); } }
 .mimic .ring { transform-box: fill-box; transform-origin: center; }
-.mimic-foot { display: flex; justify-content: space-between; align-items: end; gap: 16px; flex-wrap: wrap; }
+
+/* ---- The train register: the run's history as a tape to go back on ---- */
+.register { margin-top: 18px; padding-top: 14px; border-top: 1px solid #2a3942; color: #dfe7ea; }
+.tape-line { position: relative; height: 46px; margin: 0 9px; }
+.tape { display: block; width: 100%; overflow: visible; }
+.tape-track { stroke-width: 4; stroke: #4d6b5d; }
+.tape-track.undoing { stroke: color-mix(in srgb, var(--violet) 62%, var(--plate)); }
+.tape-tick { stroke: #0d1418; stroke-width: 1; opacity: 0.55; }
+.tape-wait { stroke: var(--plate); stroke-width: 4; stroke-dasharray: 2 5; }
+.tape-waited { fill: #8797a0; font: 10px var(--mono); text-anchor: middle; }
+.tape-mark path { stroke: none; }
+.tape-mark.fail path { fill: var(--red); }
+.tape-mark.retry path { stroke: var(--amber); stroke-width: 2; }
+.tape-mark.undo path { fill: var(--violet); }
+/* What the needle hasn't reached is there, but dim. */
+.tape-future { position: absolute; top: 0; bottom: 0; right: -9px; background: color-mix(in srgb, var(--plate) 66%, transparent); pointer-events: none; }
+.tape-needle { position: absolute; top: 16px; bottom: 7px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--blue); box-shadow: 0 0 0 2px var(--plate); pointer-events: none; }
+.tape-needle::before { content: ""; position: absolute; left: 50%; bottom: -5px; width: 13px; height: 13px; margin-left: -6.5px; border-radius: 50%; background: inherit; box-shadow: inherit; }
+.tape-needle.present { background: #93a3ab; }
+/* The real slider lies over the drawing: it brings the keys, the dragging and
+   the words for screen readers. Its thumb is as wide as the margins. */
+.tape-line input { position: absolute; inset: 0 -9px; width: calc(100% + 18px); height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
+.tape-line input::-webkit-slider-thumb { width: 18px; height: 46px; }
+.tape-line input::-moz-range-thumb { width: 18px; height: 46px; border: 0; }
+.tape-line:has(input:focus-visible) .tape-needle::before { outline: 2px solid #fff; outline-offset: 2px; }
+.tape-tip {
+  position: absolute; bottom: 100%; width: max-content; max-width: min(60ch, 100%); padding: 5px 9px; border-radius: 4px; pointer-events: none;
+  transform: translateX(var(--hang, -50%)); background: #dfe7ea; color: #16212a; font: 11.5px var(--mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tape-row { display: flex; align-items: center; gap: 14px; margin-top: 8px; min-height: 30px; }
+.tape-controls { display: flex; gap: 4px; flex: none; }
+.tape-btn { display: grid; place-items: center; width: 32px; height: 30px; padding: 0; border: 1px solid #3a4953; border-radius: 4px; background: none; color: #dfe7ea; cursor: pointer; }
+.tape-btn:hover { border-color: #6d7f89; background: rgba(255, 255, 255, 0.05); }
+.tape-readout { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; font: 12.5px var(--mono); }
+.tape-when { flex: none; display: inline-flex; gap: 10px; color: #93a3ab; }
+.tape-when span { min-width: 7ch; }
+.tape-what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tape-now { flex: none; border: 1px solid var(--blue); border-radius: 4px; background: none; color: #cfe0f6; padding: 6px 10px; font: 600 11px/1 var(--mono); letter-spacing: 0.08em; cursor: pointer; }
+.tape-now:hover { background: color-mix(in srgb, var(--blue) 25%, transparent); }
+.tape-none { margin: 0; color: #93a3ab; font-size: 13px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.mimic-foot { display: flex; align-items: end; gap: 16px; flex-wrap: wrap; }
 .live-sign { display: inline-flex; gap: 6px; align-items: center; font: 11px var(--mono); color: #93a3ab; letter-spacing: 0.06em; }
 /* Text that is still being written has a caret. */
 .writing:is(.console:not(:empty))::after, .turn.writing pre::after { content: "▍"; color: var(--amber); animation: lamp 1s step-end infinite; }
 .mimic .halo { opacity: 0.22; }
 .mimic .live { animation: lamp 1.6s ease-in-out infinite; }
-.mimic-key { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 14px; font: 11px var(--mono); color: #93a3ab; letter-spacing: 0.06em; }
-.mimic-key span { display: inline-flex; gap: 6px; align-items: center; }
+.live-sign { margin-left: auto; }
+.mimic.past .live-sign { visibility: hidden; }
+.mimic:has(.tape-none) .tape-key { display: none; }
+.tape-key { border-left: 1px solid #3a4953; padding-left: 16px; }
+.mimic-key, .tape-key { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 14px; font: 11px var(--mono); color: #93a3ab; letter-spacing: 0.06em; }
+.mimic-key span, .tape-key span { display: inline-flex; gap: 6px; align-items: center; }
 
 .step-panel .console { margin-top: 8px; max-height: 260px; }
 .step-panel h3 { margin: 6px 0 10px; font: 600 16px var(--mono); }
+.step-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.attempts { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.attempts li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.attempts li > div { flex-basis: 100%; overflow-wrap: anywhere; }
+
+/* ---- Forks ---- */
+.lineage { display: grid; gap: 8px; margin: -8px 0 18px; }
+.lineage > div, .lineage .fork { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.lineage .fork + .fork { padding-left: 10px; border-left: 1px solid var(--rule); }
+.sheet { width: min(520px, calc(100vw - 32px)); padding: 0; border: 1px solid var(--rule); border-radius: 10px; background: var(--panel); color: var(--ink); box-shadow: 0 18px 60px rgba(0, 0, 0, 0.35); }
+.sheet::backdrop { background: rgba(10, 16, 20, 0.55); }
+.sheet form { padding: 24px 26px 22px; }
+.sheet h2 { margin: 8px 0 0; font-size: 20px; }
+.sheet p { margin: 10px 0 18px; }
+.sheet .error { margin: 14px 0 0; }
+.sheet .actions { justify-content: flex-end; margin-top: 20px; }
+.sheet-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 14px; align-items: center; }
+.sheet-fields label { color: var(--ink-soft); overflow-wrap: anywhere; }
+.sheet-fields label.changed { color: var(--blue); font-weight: 600; }
+.sheet-fields input, .sheet-fields select { min-width: 0; border: 1px solid var(--rule); background: var(--panel); border-radius: var(--radius); padding: 7px 10px; font: 13px var(--mono); }
 /* The items of a step with for_each. */
 .items { display: grid; grid-template-columns: repeat(auto-fill, 15px); gap: 4px; margin: 8px 0; }
 .item { display: block; width: 15px; height: 15px; border-radius: 3px; background: var(--panel-sunk); border: 1px solid var(--rule); }
@@ -322,13 +393,18 @@ a.item:hover { outline: 2px solid var(--blue); }
   .rail .foot { flex-direction: row; padding: 10px 16px; }
   main { padding: 20px 16px 48px; }
   .head h1 .mono { font-size: 15px; }
+  .tape-row { flex-wrap: wrap; }
+  .tape-readout { order: -1; flex-basis: 100%; flex-wrap: wrap; gap: 4px 10px; }
+  .tape-what { white-space: normal; }
+  .tape-now { margin-left: auto; }
+  .tape-key { border-left: 0; padding-left: 0; }
   .cols-2, .cols-overview { grid-template-columns: minmax(0, 1fr); }
   .filters input { min-width: 0; flex: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .lamp.live, .item.live, .mimic .live, .mimic .reverse, .mimic .ring, .writing::after, .turn.writing pre::after { animation: none; }
-  .mimic .route, .mimic .bulb { transition: none; }
+  .mimic, .mimic .route, .mimic .bulb { transition: none; }
 }
 
 /* Lamp fills inside SVG (the mimic and its key). */

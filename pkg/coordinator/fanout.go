@@ -110,15 +110,12 @@ type advanced struct {
 	spans         []tracing.Finished
 }
 
-// advanceFanOut carries out the plan for a step's items.
+// advanceFanOut carries out the plan for a step's items, whose statuses are
+// already set.
 func (s *Server) advanceFanOut(ctx context.Context, tx *db.DB, wf *db.Workflow, def *workflow.Definition, exprCtx workflow.Context,
 	f *fanOut, refused map[string]error) (advanced, error) {
 	var did advanced
 	step, plan := f.step, f.plan
-	if err := tx.SetItemStatuses(ctx, step.ID, plan.Set); err != nil {
-		return did, err
-	}
-
 	for _, i := range plan.Cancel {
 		it := f.items[i]
 		switch {

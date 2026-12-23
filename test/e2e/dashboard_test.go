@@ -24,11 +24,13 @@ func TestDashboardIsServed(t *testing.T) {
 	}
 
 	for path, wantType := range map[string]string{
-		"/ui/":            "text/html",
-		"/ui/app.js":      "text/javascript",
-		"/ui/js/views.js": "text/javascript",
-		"/ui/js/mimic.js": "text/javascript",
-		"/ui/app.css":     "text/css",
+		"/ui/":               "text/html",
+		"/ui/app.js":         "text/javascript",
+		"/ui/js/views.js":    "text/javascript",
+		"/ui/js/mimic.js":    "text/javascript",
+		"/ui/js/register.js": "text/javascript",
+		"/ui/js/fork.js":     "text/javascript",
+		"/ui/app.css":        "text/css",
 	} {
 		resp, err := http.Get(apiURL + path)
 		if err != nil {

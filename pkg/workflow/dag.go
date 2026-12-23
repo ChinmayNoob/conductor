@@ -42,6 +42,9 @@ type StepState struct {
 	Error string
 	// Cancelling is set once the step's running task was asked to stop.
 	Cancelling bool
+	// Inherited is set for a step whose result a forked run took over. The
+	// work belongs to the original run, so this one never undoes it.
+	Inherited bool
 	// Unsettled is set while a step that failed or was cancelled still has
 	// work to stop or to undo: some items of a for_each (see PlanItems).
 	Unsettled bool
@@ -92,7 +95,8 @@ func (p *Plan) Empty() bool {
 //     are skipped, and completed steps are compensated in reverse dependency
 //     order. A step is compensated only after every step that depends on it
 //     has been compensated (or never ran), or, if it failed halfway through a
-//     list, has undone the part it did.
+//     list, has undone the part it did. Steps a fork inherited stay as they
+//     are.
 //   - The run ends COMPLETED, FAILED, or CANCELLED (if a user asked).
 func Reconcile(d *Definition, r RunState) Plan {
 	p := Plan{SetStep: make(map[string]string)}
@@ -194,7 +198,7 @@ func Reconcile(d *Definition, r RunState) Plan {
 			changed = false
 			for i := len(d.Steps) - 1; i >= 0; i-- {
 				def := d.Steps[i]
-				if steps[def.Name].Status != StepCompleted || !dependentsSettled(d, def.Name, steps) {
+				if !steps[def.Name].toUndo() || !dependentsSettled(d, def.Name, steps) {
 					continue
 				}
 				if d.HasCompensation(def.Name) {
@@ -211,7 +215,7 @@ func Reconcile(d *Definition, r RunState) Plan {
 
 		busy := false
 		for _, s := range steps {
-			if s.Status == StepCompleted || s.Status == StepCompensating || s.Status == StepRunning || s.Unsettled {
+			if s.toUndo() || s.Status == StepCompensating || s.Status == StepRunning || s.Unsettled {
 				busy = true
 			}
 		}
@@ -231,6 +235,9 @@ func Reconcile(d *Definition, r RunState) Plan {
 	return p
 }
 
+// toUndo reports whether a failing run has to undo the step's work.
+func (s StepState) toUndo() bool { return s.Status == StepCompleted && !s.Inherited }
+
 func depsCompleted(s Step, steps map[string]StepState) bool {
 	for _, dep := range s.DependsOn {
 		if steps[dep].Status != StepCompleted {
@@ -244,11 +251,8 @@ func depsCompleted(s Step, steps map[string]StepState) bool {
 // effects that must be undone first.
 func dependentsSettled(d *Definition, name string, steps map[string]StepState) bool {
 	for _, dep := range d.Dependents(name) {
-		if steps[dep].Unsettled {
-			return false
-		}
-		switch steps[dep].Status {
-		case StepCompleted, StepCompensating, StepRunning:
+		s := steps[dep]
+		if s.Unsettled || s.toUndo() || s.Status == StepCompensating || s.Status == StepRunning {
 			return false
 		}
 	}

@@ -210,6 +210,7 @@ const (
 	CoordinatorService_SendHeartbeat_FullMethodName    = "/grpcapi.CoordinatorService/SendHeartbeat"
 	CoordinatorService_UpdateTaskStatus_FullMethodName = "/grpcapi.CoordinatorService/UpdateTaskStatus"
 	CoordinatorService_SubmitWorkflow_FullMethodName   = "/grpcapi.CoordinatorService/SubmitWorkflow"
+	CoordinatorService_ForkWorkflow_FullMethodName     = "/grpcapi.CoordinatorService/ForkWorkflow"
 	CoordinatorService_CancelWorkflow_FullMethodName   = "/grpcapi.CoordinatorService/CancelWorkflow"
 	CoordinatorService_GetTaskOutput_FullMethodName    = "/grpcapi.CoordinatorService/GetTaskOutput"
 	CoordinatorService_DecideStep_FullMethodName       = "/grpcapi.CoordinatorService/DecideStep"
@@ -227,6 +228,8 @@ type CoordinatorServiceClient interface {
 	SendHeartbeat(ctx context.Context, in *HeartbeatRequest, opts ...grpc.CallOption) (*HeartbeatResponse, error)
 	UpdateTaskStatus(ctx context.Context, in *UpdateTaskStatusRequest, opts ...grpc.CallOption) (*UpdateTaskStatusResponse, error)
 	SubmitWorkflow(ctx context.Context, in *WorkflowRequest, opts ...grpc.CallOption) (*WorkflowResponse, error)
+	// Starts a new run from a finished one, at a step.
+	ForkWorkflow(ctx context.Context, in *ForkWorkflowRequest, opts ...grpc.CallOption) (*WorkflowResponse, error)
 	CancelWorkflow(ctx context.Context, in *CancelWorkflowRequest, opts ...grpc.CallOption) (*CancelWorkflowResponse, error)
 	// Returns a running task's live output from the worker running it.
 	GetTaskOutput(ctx context.Context, in *TaskOutputRequest, opts ...grpc.CallOption) (*TaskOutputResponse, error)
@@ -295,6 +298,16 @@ func (c *coordinatorServiceClient) SubmitWorkflow(ctx context.Context, in *Workf
 	return out, nil
 }
 
+func (c *coordinatorServiceClient) ForkWorkflow(ctx context.Context, in *ForkWorkflowRequest, opts ...grpc.CallOption) (*WorkflowResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WorkflowResponse)
+	err := c.cc.Invoke(ctx, CoordinatorService_ForkWorkflow_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *coordinatorServiceClient) CancelWorkflow(ctx context.Context, in *CancelWorkflowRequest, opts ...grpc.CallOption) (*CancelWorkflowResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CancelWorkflowResponse)
@@ -346,6 +359,8 @@ type CoordinatorServiceServer interface {
 	SendHeartbeat(context.Context, *HeartbeatRequest) (*HeartbeatResponse, error)
 	UpdateTaskStatus(context.Context, *UpdateTaskStatusRequest) (*UpdateTaskStatusResponse, error)
 	SubmitWorkflow(context.Context, *WorkflowRequest) (*WorkflowResponse, error)
+	// Starts a new run from a finished one, at a step.
+	ForkWorkflow(context.Context, *ForkWorkflowRequest) (*WorkflowResponse, error)
 	CancelWorkflow(context.Context, *CancelWorkflowRequest) (*CancelWorkflowResponse, error)
 	// Returns a running task's live output from the worker running it.
 	GetTaskOutput(context.Context, *TaskOutputRequest) (*TaskOutputResponse, error)
@@ -378,6 +393,9 @@ func (UnimplementedCoordinatorServiceServer) UpdateTaskStatus(context.Context, *
 }
 func (UnimplementedCoordinatorServiceServer) SubmitWorkflow(context.Context, *WorkflowRequest) (*WorkflowResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SubmitWorkflow not implemented")
+}
+func (UnimplementedCoordinatorServiceServer) ForkWorkflow(context.Context, *ForkWorkflowRequest) (*WorkflowResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ForkWorkflow not implemented")
 }
 func (UnimplementedCoordinatorServiceServer) CancelWorkflow(context.Context, *CancelWorkflowRequest) (*CancelWorkflowResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CancelWorkflow not implemented")
@@ -502,6 +520,24 @@ func _CoordinatorService_SubmitWorkflow_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CoordinatorService_ForkWorkflow_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ForkWorkflowRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoordinatorServiceServer).ForkWorkflow(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CoordinatorService_ForkWorkflow_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoordinatorServiceServer).ForkWorkflow(ctx, req.(*ForkWorkflowRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _CoordinatorService_CancelWorkflow_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CancelWorkflowRequest)
 	if err := dec(in); err != nil {
@@ -600,6 +636,10 @@ var CoordinatorService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SubmitWorkflow",
 			Handler:    _CoordinatorService_SubmitWorkflow_Handler,
+		},
+		{
+			MethodName: "ForkWorkflow",
+			Handler:    _CoordinatorService_ForkWorkflow_Handler,
 		},
 		{
 			MethodName: "CancelWorkflow",

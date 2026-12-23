@@ -39,7 +39,9 @@ func (db *DB) DeleteOldTasks(ctx context.Context, age time.Duration, limit int) 
 
 // DeleteOldWorkflows deletes up to limit runs that finished more than age
 // ago with everything that belongs to them (steps, their items, tasks, signals, agent
-// conversations), and returns how many runs it deleted.
+// conversations), and returns how many runs it deleted. Their history goes too,
+// by a trigger. Runs forked from them stay: they have their own copy of what
+// they took over.
 //
 // These tables refer to each other in circles. Postgres checks foreign keys
 // at the end of a statement, so deleting them all in one needs no order.

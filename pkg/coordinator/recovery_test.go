@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ import (
 // newLeader returns a leading Server on an empty database, without its
 // background loops. Its workers (1 and 2) have just sent a heartbeat, and
 // every dispatch to them fails. Skipped without CONDUCTOR_TEST_DATABASE_URL.
-func newLeader(t *testing.T) *Server {
+func newLeader(t testing.TB) *Server {
 	t.Helper()
 	base := os.Getenv("CONDUCTOR_TEST_DATABASE_URL")
 	if base == "" {
@@ -53,21 +54,29 @@ func newLeader(t *testing.T) *Server {
 	s.db, s.log, s.epoch, s.fencedOut = d, slog.Default(), epoch, make(chan struct{})
 	dsn := db.WithUTC(u.String())
 	s.opts.Listen = func(ctx context.Context, notified func(string)) error { return db.Listen(ctx, dsn, notified) }
-	testDSN[s] = dsn
-	t.Cleanup(func() { delete(testDSN, s) })
+	testDSN.Store(s, dsn)
+	t.Cleanup(func() { testDSN.Delete(s) })
 	for _, w := range s.workers {
 		w.Slots, w.LastSeen, w.client = 5, time.Now(), unreachableWorker{}
+	}
+	if _, ok := t.(*testing.T); ok {
+		t.Cleanup(func() { checkHistories(t, s) })
 	}
 	return s
 }
 
 // testDSN holds the database of each server made by newDBServer.
-var testDSN = make(map[*Server]string)
+var testDSN sync.Map
+
+func dsnOf(s *Server) string {
+	dsn, _ := testDSN.Load(s)
+	return dsn.(string)
+}
 
 // execSQL runs statements directly, e.g. to age rows or inject faults.
 func execSQL(t *testing.T, s *Server, query string) {
 	t.Helper()
-	conn, err := sql.Open("postgres", testDSN[s])
+	conn, err := sql.Open("postgres", dsnOf(s))
 	check(t, err)
 	defer conn.Close()
 	_, err = conn.Exec(query)
@@ -80,7 +89,7 @@ func (unreachableWorker) SubmitTask(context.Context, *grpcapi.TaskRequest, ...gr
 	return nil, status.Error(codes.DeadlineExceeded, "slow network")
 }
 
-func check(t *testing.T, err error) {
+func check(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)

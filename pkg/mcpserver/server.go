@@ -9,7 +9,8 @@
 // A model can start, follow and cancel runs of workflows that people defined.
 // It cannot define workflows or submit tasks, which run arbitrary commands,
 // and it cannot approve an approval step: the person using the client is
-// asked (see tasks.go), or decides in the dashboard.
+// asked (see tasks.go), or decides in the dashboard. Nor can it fork a run,
+// because a fork keeps the approvals its original got.
 package mcpserver
 
 import (
@@ -29,6 +30,7 @@ import (
 const (
 	instructions = `Conductor runs durable workflows: a run survives crashes, and if a step fails the completed ones are undone.
 Use list_workflows to see what can be started and which inputs each needs. Workflows can take minutes or wait for a person: when a call returns before the run has finished, follow it with get_run.
+To find out why a run failed, read get_run_history: every attempt, retry, failure and undone step, in order. get_run with as_of shows the run as it was at any of them.
 Approval steps are decided by a person, never by you.`
 
 	// callWait is how long starting a run waits for it to finish, for clients
@@ -56,6 +58,8 @@ func New(ctx context.Context, c *client.Client, version string) (*mcp.Server, er
 		Description: "Start a run of a workflow. Returns its result, or its run_id if it takes longer."}, h.startWorkflow)
 	mcp.AddTool(s, &mcp.Tool{Name: "get_run", Annotations: reads,
 		Description: "Get a run's progress, outputs and errors. Set wait_seconds to wait for it to finish instead of asking repeatedly."}, h.getRun)
+	mcp.AddTool(s, &mcp.Tool{Name: "get_run_history", Annotations: reads,
+		Description: "Get what happened to a run, in order: attempts, retries, errors, waits, decisions and compensation. Use it to find out why a run failed."}, h.getHistory)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_runs", Annotations: reads,
 		Description: "List recent runs, newest first."}, h.listRuns)
 	mcp.AddTool(s, &mcp.Tool{Name: "cancel_run", Annotations: &mcp.ToolAnnotations{DestructiveHint: &yes, IdempotentHint: true, OpenWorldHint: &yes},
@@ -80,7 +84,7 @@ func New(ctx context.Context, c *client.Client, version string) (*mcp.Server, er
 }
 
 // ownTools can't be the names of workflow tools.
-var ownTools = []string{"list_workflows", "start_workflow", "get_run", "list_runs", "cancel_run", "list_approvals"}
+var ownTools = []string{"list_workflows", "start_workflow", "get_run", "get_run_history", "list_runs", "cancel_run", "list_approvals"}
 
 // inputSchema describes a workflow's inputs. Every value reaches a workflow
 // as text, so all of them are strings here; numbers are accepted too.
@@ -200,9 +204,17 @@ func (h *handlers) wait(ctx context.Context, wf *client.Workflow, limit time.Dur
 type runArgs struct {
 	RunID       string `json:"run_id"`
 	WaitSeconds int    `json:"wait_seconds,omitempty" jsonschema:"wait up to this long (at most 50) for the run to finish"`
+	AsOf        int64  `json:"as_of,omitempty" jsonschema:"show the run as it was after this entry (its number) of get_run_history"`
 }
 
 func (h *handlers) getRun(ctx context.Context, _ *mcp.CallToolRequest, a runArgs) (*mcp.CallToolResult, any, error) {
+	if a.AsOf != 0 {
+		wf, err := h.c.GetWorkflowAt(ctx, a.RunID, a.AsOf)
+		if err != nil {
+			return nil, nil, plain(err)
+		}
+		return pastResult(wf), nil, nil
+	}
 	wf, err := h.c.GetWorkflow(ctx, a.RunID)
 	if err == nil {
 		wf, err = h.wait(ctx, wf, time.Duration(max(0, a.WaitSeconds))*time.Second)
@@ -298,9 +310,7 @@ type run struct {
 	Outputs  map[string]map[string]string `json:"outputs,omitempty"`
 }
 
-// runResult is the result of a call that ran a workflow: an error if the
-// workflow failed, so the model notices.
-func runResult(wf *client.Workflow) *mcp.CallToolResult {
+func describe(wf *client.Workflow) run {
 	r := run{RunID: wf.ID, Workflow: wf.Workflow, Status: wf.Status, Summary: summary(wf), Error: wf.ErrorMessage,
 		Steps: map[string]string{}, Outputs: map[string]map[string]string{}}
 	for _, s := range wf.Steps {
@@ -313,7 +323,13 @@ func runResult(wf *client.Workflow) *mcp.CallToolResult {
 			r.Outputs[s.Name] = out
 		}
 	}
-	res := jsonResult(r)
+	return r
+}
+
+// runResult is the result of a call that ran a workflow: an error if the
+// workflow failed, so the model notices.
+func runResult(wf *client.Workflow) *mcp.CallToolResult {
+	res := jsonResult(describe(wf))
 	res.IsError = wf.Status == "FAILED" || wf.Status == "CANCELLED"
 	return res
 }

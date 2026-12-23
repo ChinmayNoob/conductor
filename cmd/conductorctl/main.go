@@ -46,8 +46,13 @@ Workflows:
   workflow defs                List definitions
   workflow show <name> [-version N]
   workflow start <name> [-input JSON] [-version N] [-key K] [-wait]
-  workflow get|cancel <id>
-  workflow items <id> <step>   The items of a step with for_each
+  workflow get <id> [-at N]    -at shows it as it was, after entry N of its history
+  workflow history <id> [-step S]   What happened to a run, in order
+  workflow fork <id> -from STEP [-version N] [-input JSON] [-key K] [-wait]
+                               A new run from a step of a finished one; every other
+                               step that had completed keeps its result
+  workflow cancel <id>
+  workflow items <id> <step> [-at N]   The items of a step with for_each
   workflow watch [-logs] <id>  Follow a run live; -logs prints what its steps write
   workflow approve|reject <id> <step> [-comment C]
   workflow signal <id> <name> [-data JSON]
@@ -199,7 +204,11 @@ func (a *cli) run(ctx context.Context, args []string) error {
 	case "workflow start":
 		return a.workflowStart(ctx, rest)
 	case "workflow get":
-		return id(func(x string) error { return a.printWorkflow(a.c.GetWorkflow(ctx, x)) })
+		return a.workflowGet(ctx, rest)
+	case "workflow history":
+		return a.workflowHistory(ctx, rest)
+	case "workflow fork":
+		return a.workflowFork(ctx, rest)
 	case "workflow items":
 		return a.workflowItems(ctx, rest)
 	case "workflow watch":
@@ -741,14 +750,8 @@ func (a *cli) printWorkflow(wf *client.Workflow, err error) error {
 	if a.output == "json" {
 		return printJSON(wf)
 	}
-	v := ""
-	if wf.Version != nil {
-		v = fmt.Sprintf(" (version %d)", *wf.Version)
-	}
-	fmt.Printf("ID:       %s\nWorkflow: %s%s\nStatus:   %s\nInput:    %s\n", wf.ID, wf.Workflow, v, wf.Status, wf.Input)
-	if wf.ErrorMessage != "" {
-		fmt.Printf("Error:    %s\n", wf.ErrorMessage)
-	}
+	printRun(wf)
+	printLineage(wf)
 	if len(wf.Steps) > 0 {
 		fmt.Println()
 		tw := table("STEP", "STATUS", "AFTER", "OUTPUTS")
@@ -757,11 +760,22 @@ func (a *cli) printWorkflow(wf *client.Workflow, err error) error {
 			if after == "" {
 				after = "-"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Name, s.Progress(), after, truncate(formatMap(s.Outputs), 60))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Name, stepStatus(&s), after, truncate(formatMap(s.Outputs), 60))
 		}
 		return tw.Flush()
 	}
 	return nil
+}
+
+func printRun(wf *client.Workflow) {
+	v := ""
+	if wf.Version != nil {
+		v = fmt.Sprintf(" (version %d)", *wf.Version)
+	}
+	fmt.Printf("ID:       %s\nWorkflow: %s%s\nStatus:   %s\nInput:    %s\n", wf.ID, wf.Workflow, v, wf.Status, wf.Input)
+	if wf.ErrorMessage != "" {
+		fmt.Printf("Error:    %s\n", wf.ErrorMessage)
+	}
 }
 
 // --- schedules ---
@@ -1190,11 +1204,19 @@ func (a *cli) workflowDecide(ctx context.Context, approve bool, args []string) e
 
 // workflowItems lists the items of a step with for_each.
 func (a *cli) workflowItems(ctx context.Context, args []string) error {
-	pos, _, err := positional(args, 2, "workflow items <id> <step>")
+	pos, rest, err := positional(args, 2, "workflow items <id> <step> [-at N]")
 	if err != nil {
 		return err
 	}
-	items, err := a.c.StepItems(ctx, pos[0], pos[1])
+	fs := flag.NewFlagSet("workflow items", flag.ExitOnError)
+	at := momentFlag(fs)
+	_ = fs.Parse(rest)
+	var items []client.StepItem
+	if at.seq == 0 {
+		items, err = a.c.StepItems(ctx, pos[0], pos[1])
+	} else {
+		items, err = a.c.StepItemsAt(ctx, pos[0], pos[1], at.seq)
+	}
 	if err != nil {
 		return err
 	}

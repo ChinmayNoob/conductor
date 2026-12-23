@@ -127,6 +127,8 @@ type wish struct {
 	key          string // idempotency key
 	cancelAfter  time.Duration
 	signalAfter  time.Duration
+	forks        *wish // the run to fork, once it has ended
+	forkStep     int   // which of its steps to start anew from, counted round
 
 	id        string // once accepted
 	cancelled bool   // the API said it cancelled it
@@ -258,7 +260,28 @@ func makeWishes(seed uint64, until time.Duration) []*wish {
 		}
 		out = append(out, x)
 	}
+	// Some want a run again from one of its steps, however it ended.
+	r = chance(seed, "forks")
+	for _, x := range slices.Clone(out) {
+		if x.isRun() && r.IntN(3) == 0 {
+			out = append(out, &wish{
+				at: x.at, method: "POST", key: "fork-of-" + x.key, forks: x, forkStep: r.IntN(12),
+				signalAfter: time.Duration(1 + r.Int64N(int64(20*time.Second))),
+			})
+		}
+	}
 	return out
+}
+
+func (x *wish) isRun() bool { return x.forks != nil || x.path == "/v1/workflows" }
+
+// workflow is the name of the workflow that a run is of.
+func (x *wish) workflow() string {
+	if x.forks != nil {
+		return x.forks.workflow()
+	}
+	name, _ := x.body["workflow"].(string)
+	return name
 }
 
 // users are everyone who calls the API.
@@ -313,13 +336,26 @@ func (u *users) grant(x *wish, defs []definition) {
 		body[k] = v
 	}
 	body["idempotency_key"] = x.key
-	code, m := u.ask(x.method, x.path, body)
+	var steps []step
+	if x.isRun() {
+		steps = defs[slices.IndexFunc(defs, func(d definition) bool { return d.name == x.workflow() })].steps
+	}
+	path := x.path
+	if x.forks != nil {
+		original := u.ended(x.forks)
+		if original == "" {
+			return
+		}
+		body["from_step"] = steps[x.forkStep%len(steps)].name
+		path = "/v1/workflows/" + original + "/fork"
+	}
+	code, m := u.ask(x.method, path, body)
 	id, _ := m["id"].(string)
 	if code == 0 {
 		return
 	}
 	if code >= 300 || id == "" {
-		u.complain("%s %s (%s) was refused: %d %v", x.method, x.path, x.key, code, m)
+		u.complain("%s %s (%s) was refused: %d %v", x.method, path, x.key, code, m)
 		return
 	}
 	u.mu.Lock()
@@ -328,18 +364,15 @@ func (u *users) grant(x *wish, defs []definition) {
 	w.say("users", "%s accepted: %s", x.key, id)
 
 	var after sync.WaitGroup
-	if name, _ := x.body["workflow"].(string); name != "" {
-		i := slices.IndexFunc(defs, func(d definition) bool { return d.name == name })
-		for _, s := range defs[i].steps {
-			if s.waitsFor != "signal" {
-				continue
-			}
-			after.Go(func() {
-				if w.pause(context.Background(), u.p, x.signalAfter) == nil {
-					u.ask("POST", x.path+"/"+id+"/signals/go-"+s.name, map[string]any{"by": "users"})
-				}
-			})
+	for _, s := range steps {
+		if s.waitsFor != "signal" {
+			continue
 		}
+		after.Go(func() {
+			if w.pause(context.Background(), u.p, x.signalAfter) == nil {
+				u.ask("POST", "/v1/workflows/"+id+"/signals/go-"+s.name, map[string]any{"by": "users"})
+			}
+		})
 	}
 	if x.cancelAfter > 0 && w.pause(context.Background(), u.p, x.cancelAfter) == nil {
 		code, _ := u.ask("POST", x.path+"/"+id+"/cancel", nil)
@@ -349,6 +382,26 @@ func (u *users) grant(x *wish, defs []definition) {
 		u.mu.Unlock()
 	}
 	after.Wait()
+}
+
+// ended waits for a run to end and returns its ID, or nothing if the world
+// ends first.
+func (u *users) ended(x *wish) string {
+	for {
+		u.mu.Lock()
+		id := x.id
+		u.mu.Unlock()
+		if id != "" {
+			_, m := u.ask("GET", "/v1/workflows/"+id, nil)
+			switch m["status"] {
+			case "COMPLETED", "FAILED", "CANCELLED":
+				return id
+			}
+		}
+		if u.w.pause(context.Background(), u.p, 2*time.Second) != nil {
+			return ""
+		}
+	}
 }
 
 // --- events from other services ---

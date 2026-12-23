@@ -242,6 +242,12 @@ func (c *Client) SubmitWorkflow(ctx context.Context, in *grpcapi.WorkflowRequest
 	})
 }
 
+func (c *Client) ForkWorkflow(ctx context.Context, in *grpcapi.ForkWorkflowRequest, opts ...grpc.CallOption) (*grpcapi.WorkflowResponse, error) {
+	return call(ctx, c, func(ctx context.Context, cl grpcapi.CoordinatorServiceClient) (*grpcapi.WorkflowResponse, error) {
+		return cl.ForkWorkflow(ctx, in, opts...)
+	})
+}
+
 func (c *Client) CancelWorkflow(ctx context.Context, in *grpcapi.CancelWorkflowRequest, opts ...grpc.CallOption) (*grpcapi.CancelWorkflowResponse, error) {
 	return call(ctx, c, func(ctx context.Context, cl grpcapi.CoordinatorServiceClient) (*grpcapi.CancelWorkflowResponse, error) {
 		return cl.CancelWorkflow(ctx, in, opts...)

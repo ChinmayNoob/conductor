@@ -21,6 +21,7 @@ from .models import (
     Approval,
     Attempt,
     Definition,
+    History,
     Item,
     Queue,
     Run,
@@ -356,8 +357,44 @@ class Runs:
         response = self._client._send("POST", "/v1/workflows", json=body, repeatable=bool(idempotency_key))
         return replace(decode(Run, response.json()), created=response.status_code == 201)
 
-    def get(self, run_id: str) -> Run:
-        return decode(Run, self._client._send("GET", _wire.path("workflows", run_id)).json())
+    def get(self, run_id: str, *, at: int | None = None) -> Run:
+        """A run as it is, or as it was right after an entry of its history:
+        ``at`` is the entry's ``seq``."""
+        path = _wire.path("workflows", run_id)
+        if at is not None:
+            path = _wire.path("workflows", run_id, "history", str(at))
+        return decode(Run, self._client._send("GET", path).json())
+
+    def history(self, run_id: str, *, after: int | None = None, limit: int | None = None) -> History:
+        """What happened to a run, oldest first, at most ``limit`` entries (100
+        if not given, up to 1000).
+
+        To page, pass the last entry's ``seq`` as ``after``.
+        """
+        path = _wire.path("workflows", run_id, "history")
+        params = {"after": after, "limit": limit}
+        return decode(History, self._client._send("GET", path, params=params).json())
+
+    def fork(
+        self,
+        run_id: str,
+        from_step: str,
+        input: Mapping[str, Any] | None = None,
+        *,
+        version: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> Run:
+        """Start a new run from a finished one, at a step.
+
+        That step and everything after it run anew. What else had completed,
+        and was not undone, keeps its result. ``input`` has the inputs to
+        change, and ``version`` is another version of the definition.
+        """
+        body = _wire.given(from_step=from_step, input=input, version=version, idempotency_key=idempotency_key)
+        response = self._client._send(
+            "POST", _wire.path("workflows", run_id, "fork"), json=body, repeatable=bool(idempotency_key)
+        )
+        return replace(decode(Run, response.json()), created=response.status_code == 201)
 
     def list(
         self, *, workflow: str | None = None, status: str | None = None, limit: int | None = None
@@ -424,9 +461,11 @@ class Runs:
                 raise error
             time.sleep(min(failures * 0.25, 2.0))
 
-    def items(self, run_id: str, step: str) -> List[Item]:
-        """The items of a step with for_each, in order."""
-        response = self._client._send("GET", _wire.path("workflows", run_id, "steps", step, "items"))
+    def items(self, run_id: str, step: str, *, at: int | None = None) -> List[Item]:
+        """The items of a step with for_each, in order, as they are or, like
+        with ``get``, as they were."""
+        path = _wire.path("workflows", run_id, "steps", step, "items")
+        response = self._client._send("GET", path, params={"at": at})
         return decode(List[Item], response.json())
 
     def approvals(self) -> List[Approval]:

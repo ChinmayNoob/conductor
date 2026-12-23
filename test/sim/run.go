@@ -21,6 +21,7 @@ type Report struct {
 	Tasks      int
 	Runs       int
 	Attempts   int
+	Programs   int // that ran in a sandbox and count
 	Calls      int // of functions that are steps of code
 	Late       int // what a process still said about a turn it had lost
 	Leaders    int
@@ -120,6 +121,7 @@ func (w *World) run() *Report {
 	r.Late = w.late
 	r.Tasks = w.count(`SELECT count(*) FROM tasks`)
 	r.Runs = w.count(`SELECT count(*) FROM workflows`)
+	r.Programs = w.count(`SELECT count(*) FROM sandbox_runs`)
 	r.Leaders = w.count(`SELECT epoch FROM coordinator_leader`)
 	return r
 }

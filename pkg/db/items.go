@@ -53,7 +53,7 @@ func (db *DB) GetStepItems(ctx context.Context, stepID uuid.UUID, full bool, onl
 		        COALESCE(c.status::text, ''),
 		        COALESCE(t.error_message, a.error_message, i.error_message, ''),
 		        COALESCE(t.cancel_requested, false),
-		        CASE WHEN $2 THEN COALESCE(t.outputs, CASE WHEN a.answer IS NOT NULL THEN jsonb_build_object('answer', a.answer) END, '{}') ELSE '{}' END
+		        CASE WHEN $2 THEN COALESCE(t.outputs, `+agentOutputs+`, '{}') ELSE '{}' END
 		 FROM workflow_step_items i
 		 LEFT JOIN tasks t ON t.id = i.task_id
 		 LEFT JOIN tasks c ON c.id = i.compensation_task_id

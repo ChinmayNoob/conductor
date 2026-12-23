@@ -15,6 +15,7 @@ import (
 	"github.com/ChinmayNoob/conductor/pkg/grpcapi"
 	"github.com/ChinmayNoob/conductor/pkg/webhook"
 	"github.com/ChinmayNoob/conductor/pkg/worker"
+	"github.com/ChinmayNoob/conductor/pkg/workflow"
 )
 
 // shape is how big a world is.
@@ -76,46 +77,69 @@ type execution struct {
 // what really happened, whatever anyone is told about it.
 func (w *World) execute(p *process) worker.Executor {
 	return func(ctx context.Context, t *grpcapi.TaskRequest) (string, map[string]string, error) {
-		x := &execution{task: t.TaskId, attempt: int(t.Attempt), where: p.name, start: w.since()}
-		if err := json.Unmarshal([]byte(t.Data), &x.job); err != nil {
+		if t.Type == workflow.TypeLLM {
+			return w.think(ctx, p, t)
+		}
+		var j job
+		if err := json.Unmarshal([]byte(t.Data), &j); err != nil {
 			return "", nil, fmt.Errorf("not a job: %w", err)
 		}
-		w.mu.Lock()
-		w.runs = append(w.runs, x)
-		w.mu.Unlock()
-		end := func(outcome string) {
-			w.mu.Lock()
-			x.end, x.outcome = w.since(), outcome
-			w.mu.Unlock()
-		}
-
-		r := chance(w.seed, "job", t.TaskId, t.Attempt)
-		takes := time.Duration(x.job.Ms) * time.Millisecond
-		if r.IntN(100) < x.job.Hang {
-			takes = 24 * time.Hour
-		}
-		fails := r.IntN(100) < x.job.Fail
-		if fails {
-			takes = time.Duration(r.Int64N(int64(takes) + 1))
-		}
-		switch err := w.pause(ctx, p, takes); {
-		case errors.Is(err, errDead):
-			end("cut")
-			return "", nil, err
-		case errors.Is(err, context.DeadlineExceeded):
-			end("stopped")
-			return "", nil, errors.New("task timed out")
+		out := ""
+		err := w.work(ctx, p, t, j, func(attempt int) string {
+			out = fmt.Sprintf("%s by attempt %d", j.Do, attempt)
+			return out
+		})
+		switch {
+		case errors.Is(err, errWentWrong):
+			return "it went wrong", nil, err
 		case err != nil:
-			end("stopped")
 			return "", nil, err
-		case fails:
-			end("failed")
-			return "it went wrong", nil, errors.New("exit status 1")
 		}
-		x.output = fmt.Sprintf("%s by attempt %d", x.job.Do, x.attempt)
-		end("done")
-		return x.output, map[string]string{"receipt": x.job.Do + "-" + strconv.Itoa(x.attempt)}, nil
+		return out, map[string]string{"receipt": j.Do + "-" + strconv.Itoa(int(t.Attempt))}, nil
 	}
+}
+
+var errWentWrong = errors.New("exit status 1")
+
+// work takes the time of a job and lets it meet its fate. If it gets to its
+// end, done says what its output is.
+func (w *World) work(ctx context.Context, p *process, t *grpcapi.TaskRequest, j job, done func(attempt int) string) error {
+	x := &execution{task: t.TaskId, attempt: int(t.Attempt), where: p.name, job: j, start: w.since()}
+	w.mu.Lock()
+	w.runs = append(w.runs, x)
+	w.mu.Unlock()
+	end := func(outcome string) {
+		w.mu.Lock()
+		x.end, x.outcome = w.since(), outcome
+		w.mu.Unlock()
+	}
+
+	r := chance(w.seed, "job", t.TaskId, t.Attempt)
+	takes := time.Duration(j.Ms) * time.Millisecond
+	if r.IntN(100) < j.Hang {
+		takes = 24 * time.Hour
+	}
+	fails := r.IntN(100) < j.Fail
+	if fails {
+		takes = time.Duration(r.Int64N(int64(takes) + 1))
+	}
+	switch err := w.pause(ctx, p, takes); {
+	case errors.Is(err, errDead):
+		end("cut")
+		return err
+	case errors.Is(err, context.DeadlineExceeded):
+		end("stopped")
+		return errors.New("task timed out")
+	case err != nil:
+		end("stopped")
+		return err
+	case fails:
+		end("failed")
+		return errWentWrong
+	}
+	x.output = done(x.attempt)
+	end("done")
+	return nil
 }
 
 // --- what users do ---
@@ -151,6 +175,9 @@ type step struct {
 	fanOut     int    // items of a for_each
 	waitsFor   string // "signal" or "approval": then it has no task
 	doomed     bool
+	program    string // what it runs in a sandbox
+	filesFrom  string // the step whose files that starts with
+	thinks     bool   // it is an agent, which writes programs
 }
 
 const narrowLimit = 2 // tasks of the queue "narrow" that may run at once
@@ -184,7 +211,7 @@ func makeDefinitions(seed uint64) []definition {
 		}
 		defs = append(defs, d)
 	}
-	return defs
+	return append(defs, coder)
 }
 
 func (d definition) body(seed uint64) map[string]any {
@@ -201,7 +228,10 @@ func (d definition) body(seed uint64) map[string]any {
 		case "approval": // nobody comes, so the leader has to decide in time
 			m["type"], m["approval"] = "approval", map[string]any{"message": "fine?", "timeout": fmt.Sprintf("%ds", 3+r.IntN(20)), "on_timeout": "approve"}
 		}
-		if s.waitsFor != "" {
+		if s.program != "" || s.thinks {
+			s.sandbox(m)
+		}
+		if s.waitsFor != "" || s.program != "" || s.thinks {
 			steps = append(steps, m)
 			continue
 		}
@@ -223,7 +253,11 @@ func (d definition) body(seed uint64) map[string]any {
 		}
 		steps = append(steps, m)
 	}
-	return map[string]any{"name": d.name, "steps": steps}
+	def := map[string]any{"name": d.name, "steps": steps}
+	if d.name == coder.name {
+		def["inputs"] = map[string]any{"who": map[string]any{"required": true}}
+	}
+	return def
 }
 
 func makeWishes(seed uint64, until time.Duration) []*wish {
@@ -260,6 +294,16 @@ func makeWishes(seed uint64, until time.Duration) []*wish {
 			signalAfter: time.Duration(1 + r.Int64N(int64(20*time.Second))),
 		}
 		if r.IntN(6) == 0 {
+			x.cancelAfter = time.Duration(1 + r.Int64N(int64(25*time.Second)))
+		}
+		out = append(out, x)
+	}
+	r = chance(seed, "coders")
+	for i := range 1 + r.IntN(4) {
+		key := fmt.Sprintf("coder-%d", i)
+		x := &wish{at: when(), method: "POST", path: "/v1/workflows", key: key,
+			body: map[string]any{"workflow": coder.name, "input": map[string]any{"who": key}}}
+		if r.IntN(8) == 0 {
 			x.cancelAfter = time.Duration(1 + r.Int64N(int64(25*time.Second)))
 		}
 		out = append(out, x)

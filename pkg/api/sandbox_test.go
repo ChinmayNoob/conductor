@@ -190,9 +190,13 @@ name: coder
 steps:
   - {name: secret, run: ok}
   - {name: think, depends_on: [secret], env: {TOKEN: hush}, agent: {prompt: go, run_code: {memory: 64m, files: {start.txt: begin}}}}
+  - {name: use, depends_on: [think], sandbox: {code: show log, files_from: "${{ steps.think.outputs.files }}"}}
 `, nil)
 	if wf.Status != "COMPLETED" {
 		t.Fatalf("the run is %s: %s", wf.Status, wf.ErrorMessage)
+	}
+	if got := wf.Steps[2].Outputs["stdout"]; got != "one,two,three" {
+		t.Errorf("the step after the agent saw %q", got)
 	}
 	if took := time.Since(began); took > 12*time.Second {
 		t.Errorf("it took %v: a turn waited for the sweep", took)
@@ -236,7 +240,7 @@ steps:
 			}
 		}
 	}
-	if programs != 5 {
-		t.Errorf("%d programs ran, want 5", programs)
+	if programs != 6 {
+		t.Errorf("%d programs ran, want 6", programs)
 	}
 }

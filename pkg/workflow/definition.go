@@ -143,7 +143,8 @@ type LLMSpec struct {
 // AgentSpec is a model that calls tools in a loop until it answers. Every
 // model call and every tool call is its own task, so a crash resumes from
 // the last finished call instead of starting over. The answer is the step's
-// "answer" output.
+// "answer" output; with run_code, "files" stands for the files its programs
+// left, for the files_from of a later sandbox.
 type AgentSpec struct {
 	Model  string      `yaml:"model,omitempty" json:"model,omitempty"`
 	System string      `yaml:"system,omitempty" json:"system,omitempty"`

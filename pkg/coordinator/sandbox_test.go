@@ -7,6 +7,7 @@ import (
 
 	"github.com/ChinmayNoob/conductor/pkg/db"
 	"github.com/ChinmayNoob/conductor/pkg/grpcapi"
+	"github.com/ChinmayNoob/conductor/pkg/workflow"
 	"github.com/google/uuid"
 )
 
@@ -122,4 +123,51 @@ func TestHostileFileNamesAreDropped(t *testing.T) {
 		"../../etc/passwd", "/abs", "ok.txt", "ok.txt", `C:\x`, "a\x1b[2Jb", "sub/ok"))
 	check(t, err)
 	wantProgram(t, s, task.ID, "x", "ok.txt", "sub/ok")
+}
+
+// A task is done together with its program's result and files, or not at all.
+func TestTaskAndItsProgramAreStoredTogether(t *testing.T) {
+	for _, st := range []grpcapi.TaskStatus{grpcapi.TaskStatus_COMPLETE, grpcapi.TaskStatus_FAILED} {
+		t.Run(st.String(), func(t *testing.T) {
+			s := newLeader(t)
+			createTask(t, s, 0)
+			task := run(t, s, 1)
+			execSQL(t, s, `ALTER TABLE sandbox_files RENAME TO elsewhere`)
+			if _, err := s.UpdateTaskStatus(context.Background(), programReport(task, 1, st, "x", "a")); err == nil {
+				t.Error("the report was acknowledged")
+			}
+			wantTask(t, s, task.ID, db.StatusStarted, 1)
+
+			execSQL(t, s, `ALTER TABLE elsewhere RENAME TO sandbox_files`)
+			_, err := s.UpdateTaskStatus(context.Background(), programReport(task, 1, st, "x", "a"))
+			check(t, err)
+			wantProgram(t, s, task.ID, "x", "a")
+		})
+	}
+}
+
+// A program never starts without the files it was promised.
+func TestFilesThatCantBeLoadedAreTriedAgain(t *testing.T) {
+	s := newLeader(t)
+	createTask(t, s, 0)
+	from := run(t, s, 1)
+	_, err := s.UpdateTaskStatus(context.Background(), programReport(from, 1, grpcapi.TaskStatus_COMPLETE, "x", "a"))
+	check(t, err)
+	one, two := join(s, 1, 1), join(s, 2, 1)
+	id := shellTask(t, s, func(n *db.NewTask) {
+		n.Type, n.Spec = workflow.TypeSandbox, json.RawMessage(`{"code":"1","files_from":"`+from.ID.String()+`"}`)
+	})
+
+	execSQL(t, s, `ALTER TABLE sandbox_files RENAME TO elsewhere`)
+	dispatch(s)
+	if one.has(id) || two.has(id) {
+		t.Fatal("the program started without its files")
+	}
+	wantTask(t, s, id, db.StatusQueued, 1)
+	execSQL(t, s, `ALTER TABLE elsewhere RENAME TO sandbox_files`)
+	execSQL(t, s, `UPDATE tasks SET scheduled_at = NOW() - INTERVAL '1 minute' WHERE status = 'QUEUED'`)
+	dispatch(s)
+	if !one.has(id) && !two.has(id) {
+		t.Error("the program was not started again")
+	}
 }

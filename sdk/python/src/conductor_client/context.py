@@ -27,7 +27,7 @@ from typing import Any, Generic, NoReturn, Protocol, TypeVar, cast, overload
 
 from . import _wire
 from .errors import ConductorError, NotATaskError
-from .specs import ContainerSpec, HTTPSpec, K8sSpec, LLMSpec, MCPSpec
+from .specs import ContainerSpec, HTTPSpec, K8sSpec, LLMSpec, MCPSpec, SandboxSpec
 
 T = TypeVar("T")
 Duration = str | float | timedelta
@@ -444,8 +444,8 @@ class Context:
 
     def task(self, command: str | None = None, **settings: Any) -> TaskResult:
         """Run a task on one of Conductor's workers and wait for it: a shell
-        command, a container, a Kubernetes job, an HTTP request or a model
-        call. No process of yours waits meanwhile. See ``start_task``."""
+        command, a container, a Kubernetes job, an HTTP request, a model call
+        or code in a sandbox. No process of yours waits meanwhile. See ``start_task``."""
         return self.start_task(command, **settings).result()
 
     def start_task(
@@ -457,6 +457,7 @@ class Context:
         k8s: K8sSpec | None = None,
         llm: LLMSpec | None = None,
         mcp: MCPSpec | None = None,
+        sandbox: SandboxSpec | None = None,
         env: Mapping[str, str] | None = None,
         labels: Mapping[str, str] | None = None,
         queue: str | None = None,
@@ -477,6 +478,7 @@ class Context:
                 k8s=k8s,
                 llm=llm,
                 mcp=mcp,
+                sandbox=sandbox,
                 env=env,
                 labels=labels,
                 queue=queue,

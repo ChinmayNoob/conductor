@@ -13,7 +13,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-from .specs import Action, AgentMCP, AgentTool, Budget, Duration, Scheduling, StepOptions
+from .specs import Action, AgentMCP, AgentTool, Budget, Duration, RunCode, Scheduling, StepOptions
 
 if TYPE_CHECKING:
     from typing_extensions import Unpack
@@ -53,7 +53,7 @@ class Step:
     def compensate(self, action: str | Action) -> Step:
         """Say how to undo the step, like the option of the same name. Use this
         when the action refers to the step's own outputs."""
-        self._settings["compensate"] = _plain(action)
+        self._settings["compensate"] = plain(action)
         return self
 
 
@@ -202,6 +202,50 @@ class Workflow:
         )
         return self._add(name, {"llm": spec}, options)
 
+    def sandbox(
+        self,
+        name: str,
+        code: str,
+        *,
+        language: str | None = None,
+        files: Mapping[str, str] | None = None,
+        files_from: str | None = None,
+        image: str | None = None,
+        memory: str | None = None,
+        cpus: float | None = None,
+        processes: int | None = None,
+        disk: str | None = None,
+        max_output: str | None = None,
+        program_timeout: Duration | None = None,
+        gvisor: bool | None = None,
+        **options: Unpack[StepOptions],
+    ) -> Step:
+        """Run Python, or another ``language``, that nobody has reviewed: with
+        no network, no secrets and limits on what it uses.
+
+        ``program_timeout`` is for the program alone, ``timeout`` for the whole
+        step. The output ``files`` stands for the files it left; give it to
+        another step as ``files_from``. Other outputs are the ``key=value``
+        lines it appends to the file ``$CONDUCTOR_OUTPUT``.
+        """
+        spec = _given(
+            {
+                "language": language,
+                "code": code,
+                "files": files,
+                "files_from": files_from,
+                "image": image,
+                "memory": memory,
+                "cpus": cpus,
+                "processes": processes,
+                "disk": disk,
+                "max_output": max_output,
+                "timeout": program_timeout,
+                "gvisor": gvisor,
+            }
+        )
+        return self._add(name, {"sandbox": spec}, options)
+
     def agent(
         self,
         name: str,
@@ -209,6 +253,7 @@ class Workflow:
         *,
         tools: Sequence[AgentTool] | None = None,
         mcp: Sequence[AgentMCP] | None = None,
+        run_code: RunCode | None = None,
         model: str | None = None,
         system: str | None = None,
         max_tokens: int | None = None,
@@ -223,6 +268,10 @@ class Workflow:
 
         Every model call and every tool call is a task of its own, so a crash
         repeats only the call it interrupted.
+
+        With ``run_code``, the model may write programs and run them in a
+        sandbox: ``{}`` for the default limits. They share their files, which
+        the output ``files`` stands for in the end.
         """
         spec = _given(
             {
@@ -231,6 +280,7 @@ class Workflow:
                 "prompt": prompt,
                 "tools": tools,
                 "mcp": mcp,
+                "run_code": run_code,
                 "max_tokens": max_tokens,
                 "temperature": temperature,
                 "max_turns": max_turns,
@@ -287,7 +337,7 @@ class Workflow:
 
     def _add(self, name: str, action: Mapping[str, Any], options: StepOptions) -> Step:
         settings = {k: v for k, v in options.items() if k != "after"}
-        step = Step(name, _plain({**action, **settings}), options.get("after") or ())
+        step = Step(name, plain({**action, **settings}), options.get("after") or ())
         self.steps.append(step)
         return step
 
@@ -359,17 +409,17 @@ def _several(value: object) -> Iterable[object]:
 
 def _given(settings: Mapping[str, Any]) -> dict[str, Any]:
     """The settings that were given. What is None is left to the server."""
-    return {k: _plain(v) for k, v in settings.items() if v is not None}
+    return {k: plain(v) for k, v in settings.items() if v is not None}
 
 
-def _plain(value: Any) -> Any:
+def plain(value: Any) -> Any:
     """Copy a value into what JSON has."""
     if isinstance(value, timedelta):
         return value.total_seconds()
     if isinstance(value, Mapping):
-        return {k: _plain(v) for k, v in value.items()}
+        return {k: plain(v) for k, v in value.items()}
     if isinstance(value, Iterable) and not isinstance(value, (str, bytes)):
-        return [_plain(v) for v in value]
+        return [plain(v) for v in value]
     return value
 
 

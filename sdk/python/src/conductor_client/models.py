@@ -38,6 +38,50 @@ class ModelSpend:
 
 
 @dataclass(frozen=True, kw_only=True)
+class SandboxFile:
+    """A file that a sandboxed program left. ``tasks.file`` returns it."""
+
+    path: str
+    size: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class SandboxLeft:
+    """Something a program left that was not kept."""
+
+    path: str
+    why: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class SandboxLimits:
+    """The limits a program ran with."""
+
+    memory_bytes: int
+    cpus: float
+    processes: int
+    disk_bytes: int
+    output_bytes: int
+    timeout_seconds: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class SandboxResult:
+    """What became of a sandboxed program. The text is the program's own, so
+    don't trust it: not in a terminal, not in a page, not as a file's name."""
+
+    exit_code: int
+    duration_ms: int  # of the program alone
+    stopped: str = ""  # why it was killed: timeout, memory or output
+    stdout: str = ""  # the beginning and the end, when it is long
+    stderr: str = ""
+    files: list[SandboxFile] = field(default_factory=list)
+    not_kept: list[SandboxLeft] = field(default_factory=list)
+    limits: SandboxLimits | None = None
+    runtime: str = ""  # runc, or runsc for gVisor
+
+
+@dataclass(frozen=True, kw_only=True)
 class Task:
     id: str
     namespace: str
@@ -67,6 +111,7 @@ class Task:
     worker_id: int | None = None
     trace_id: str = ""
     llm_usage: ModelUsage | None = None
+    sandbox: SandboxResult | None = None  # once a sandbox task has ended; not in lists
     created: bool = False  # from submit: False if the idempotency key matched an earlier task
 
     @property

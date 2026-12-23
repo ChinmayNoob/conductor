@@ -63,6 +63,29 @@ class MCPSpec(TypedDict, total=False):
     arguments: Mapping[str, Any]
 
 
+class RunCode(TypedDict, total=False):
+    """What the programs that an agent writes run with. Sizes are text such as
+    ``"256m"``; ``language`` is ``"python"`` or ``"shell"``."""
+
+    language: str
+    files: Mapping[str, str]
+    files_from: str
+    image: str
+    memory: str
+    cpus: float
+    processes: int
+    disk: str
+    max_output: str
+    timeout: Duration
+    gvisor: bool
+
+
+class SandboxSpec(RunCode, total=False):
+    """A program that nobody has reviewed, and what it runs with."""
+
+    code: Required[str]
+
+
 class Budget(TypedDict, total=False):
     max_tokens: int
     max_cost_usd: float
@@ -100,6 +123,7 @@ class TaskTemplate(TypedDict, total=False):
     k8s: K8sSpec
     llm: LLMSpec
     mcp: MCPSpec
+    sandbox: SandboxSpec
     env: Mapping[str, str]
     labels: Mapping[str, str]
     queue: str
@@ -120,6 +144,7 @@ class Action(TypedDict, total=False):
     k8s: K8sSpec
     llm: LLMSpec
     mcp: MCPSpec
+    sandbox: SandboxSpec
     env: Mapping[str, str]
 
 

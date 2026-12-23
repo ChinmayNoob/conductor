@@ -120,6 +120,27 @@ def test_an_order(client: Client, app: App, name: str) -> None:
     assert "approval" not in [s.name for s in then.steps]  # nobody knew of it yet
 
 
+@pytest.mark.usefixtures("sandbox_worker")
+def test_code_that_nobody_reviewed(client: Client, app: App, name: str) -> None:
+    @app.workflow(name)
+    def careful(ctx: Context) -> Any:
+        made = ctx.task(sandbox={"code": "open('n', 'w').write('41')"}, name="make")
+        try:
+            ctx.task(sandbox={"code": "1 / 0"}, name="broken")
+        except StepFailed as failed:
+            why = str(failed)
+        used = ctx.task(
+            sandbox={"code": "print(int(open('n').read()) + 1)", "files_from": made.outputs["files"]},
+            name="use",
+        )
+        return [used.outputs["stdout"], "status 1" in why]
+
+    with serving(app):
+        done = client.runs.wait(start(client, name).id, timeout=120)
+    assert done.code is not None
+    assert done.code.result == ["42", True], done
+
+
 def test_undoing_and_forking(client: Client, app: App, name: str) -> None:
     done: list[str] = []
     fixed = False

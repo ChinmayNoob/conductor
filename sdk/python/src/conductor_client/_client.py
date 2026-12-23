@@ -32,7 +32,7 @@ from .models import (
     WebhookEvent,
     decode,
 )
-from .specs import ContainerSpec, HTTPSpec, K8sSpec, LLMSpec, MCPSpec, TaskTemplate
+from .specs import ContainerSpec, HTTPSpec, K8sSpec, LLMSpec, MCPSpec, SandboxSpec, TaskTemplate
 from .workflow import Workflow
 
 
@@ -186,6 +186,7 @@ class Tasks:
         k8s: K8sSpec | None = None,
         llm: LLMSpec | None = None,
         mcp: MCPSpec | None = None,
+        sandbox: SandboxSpec | None = None,
         env: Mapping[str, str] | None = None,
         labels: Mapping[str, str] | None = None,
         queue: str | None = None,
@@ -209,6 +210,7 @@ class Tasks:
             k8s=k8s,
             llm=llm,
             mcp=mcp,
+            sandbox=sandbox,
             env=env,
             labels=labels,
             queue=queue,
@@ -275,6 +277,12 @@ class Tasks:
     def logs(self, task_id: str) -> str:
         """What the task has written so far."""
         return self._client._send("GET", _wire.path("tasks", task_id, "logs")).text
+
+    def file(self, task_id: str, path: str) -> bytes:
+        """A file that a sandboxed program left; ``task.sandbox.files`` lists
+        them. Nobody has checked what is in it."""
+        params = {"path": path}
+        return self._client._send("GET", _wire.path("tasks", task_id, "file"), params=params).content
 
     def follow_logs(self, task_id: str) -> Iterator[str]:
         """What the task writes, as it does, until it ends, retries included.

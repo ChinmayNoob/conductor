@@ -75,7 +75,7 @@ Start a run with `client.runs.start("order", {"order_id": "1007"})`, `conductorc
 | `ctx.sleep(...)` | `90`, `"1h 30m"`, `"3 days"`, a `timedelta`. Holds no process |
 | `ctx.wait_for_approval(question, timeout=)` | A `Decision`, true if approved |
 | `ctx.wait_for_signal(name, timeout=)` | The signal's data, or `None` |
-| `ctx.task(command, ...)`, `ctx.start_task(...)` | A task on a Conductor worker, with the settings of `client.tasks.submit` |
+| `ctx.task(command, ...)`, `ctx.start_task(...)` | A task on a Conductor worker, with the settings of `client.tasks.submit`. `sandbox={"code": ...}` runs [code nobody has reviewed](#code-that-nobody-has-reviewed) |
 
 - A step whose process dies in the middle is called again. `current_step().idempotency_key` is the same then; pass it on.
 - `StepFailed` is raised in the function when a step's retries are used up. Raise `PermanentError` in a step to have none. A step that calls `sys.exit()` has failed too; the process goes on.
@@ -91,7 +91,7 @@ More in the [docs](../../docs/slashdocs/pages/code.html).
 
 | | |
 |---|---|
-| `client.tasks` | `submit` `get` `list` `wait` `logs` `follow_logs` `attempts` `cancel` `requeue` `dead_letter` |
+| `client.tasks` | `submit` `get` `list` `wait` `logs` `follow_logs` `file` `attempts` `cancel` `requeue` `dead_letter` |
 | `client.workflows` | `apply` `list` `get` `get_yaml` |
 | `client.runs` | `start` `get` `list` `wait` `follow` `cancel` `history` `fork` `items` `approvals` `approve` `reject` `signal` |
 | `client.agent_runs` | `get` |
@@ -139,11 +139,25 @@ fixed = client.workflows.apply(wf)
 run = client.runs.fork(run.id, "charge_card", version=fixed.version)
 ```
 
+### Code that nobody has reviewed
+
+`sandbox` runs a program with no network, no secrets, and limits on what it uses. It needs a [worker with Docker](../../docs/slashdocs/pages/task-types.html).
+
+```python
+task = client.tasks.submit(sandbox={"code": code_from_a_model, "files": {"data.csv": data}, "timeout": "30s"})
+task = client.tasks.wait(task.id)
+print(task.status, task.sandbox.exit_code, task.sandbox.stopped)
+for f in task.sandbox.files:
+    save(f.path, client.tasks.file(task.id, f.path))
+```
+
+`stdout`, `stderr` and the names and contents of the files are whatever the program chose. Look at them as you would at an upload from a stranger.
+
 ## Workflows that workers run
 
 A `Workflow` written here becomes the same definition as one in YAML. Conductor stores it, and its workers run the steps, not your Python process. The program that started a run may exit; the run goes on.
 
-Each step type has a method: `shell`, `http`, `container`, `k8s`, `llm`, `agent`, `mcp`, `approval`, `signal`.
+Each step type has a method: `shell`, `http`, `container`, `sandbox`, `k8s`, `llm`, `agent`, `mcp`, `approval`, `signal`.
 
 ```python
 from datetime import timedelta

@@ -18,7 +18,7 @@ import httpx
 
 from .errors import APIError, api_error
 from .models import Run, TaskOutput, decode
-from .workflow import Workflow, dumps
+from .workflow import Workflow, dumps, plain
 
 DEFAULT_URL = "http://localhost:8081"
 
@@ -81,13 +81,13 @@ def retry_delay(retry: int, response: httpx.Response | None = None) -> float | N
 
 # --- Bodies ---
 
-_SPECS = ("http", "container", "k8s", "llm", "mcp")
+_SPECS = ("http", "container", "k8s", "llm", "mcp", "sandbox")
 
 
 def task_body(settings: Mapping[str, Any]) -> dict[str, Any]:
     """A task's settings with its type, which the server wants to be told."""
     kind = next((k for k in _SPECS if k in settings), "shell")
-    return {"type": kind, **settings}
+    return {"type": kind, **plain(settings)}
 
 
 def unix_time(when: datetime | int | None) -> int | None:

@@ -524,7 +524,7 @@ func (s *sandbox) open(ctx context.Context, taskID, image, runtime string, l wor
 	}
 	// Docker starts containers without the limits its host can't enforce.
 	if len(created.Warnings) > 0 {
-		return fail(permanent(fmt.Errorf("Docker can't isolate the program as it should: %s", strings.Join(created.Warnings, "; "))))
+		return fail(permanent(fmt.Errorf("this worker's Docker can't isolate the program as it should: %s", strings.Join(created.Warnings, "; "))))
 	}
 	keep, err := s.docker.stream(ctx, "/containers/"+b.id+"/attach?stream=1&stdin=1", nil)
 	if err != nil {

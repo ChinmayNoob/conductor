@@ -22,6 +22,7 @@ type result struct {
 	output  string
 	outputs map[string]string
 	usage   *grpcapi.LLMUsage
+	sandbox *sandboxRun
 }
 
 // runLLM asks the model for one completion. The answer is the output; with

@@ -79,10 +79,11 @@ type TaskRequest struct {
 	Data           string                 `protobuf:"bytes,2,opt,name=data,proto3" json:"data,omitempty"` // shell command (type "shell")
 	TimeoutSeconds int32                  `protobuf:"varint,3,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"`
 	RetryCount     int32                  `protobuf:"varint,4,opt,name=retry_count,json=retryCount,proto3" json:"retry_count,omitempty"`                                          // current attempt, for logging
-	Type           string                 `protobuf:"bytes,5,opt,name=type,proto3" json:"type,omitempty"`                                                                         // shell, http or container
+	Type           string                 `protobuf:"bytes,5,opt,name=type,proto3" json:"type,omitempty"`                                                                         // shell, http, container, ...
 	SpecJson       []byte                 `protobuf:"bytes,6,opt,name=spec_json,json=specJson,proto3" json:"spec_json,omitempty"`                                                 // type-specific settings
 	Env            map[string]string      `protobuf:"bytes,7,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // extra environment variables
 	Attempt        int32                  `protobuf:"varint,8,opt,name=attempt,proto3" json:"attempt,omitempty"`                                                                  // dispatch number; quote it in status reports
+	Files          []*File                `protobuf:"bytes,9,rep,name=files,proto3" json:"files,omitempty"`                                                                       // sandbox tasks: what files_from refers to
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -173,6 +174,66 @@ func (x *TaskRequest) GetAttempt() int32 {
 	return 0
 }
 
+func (x *TaskRequest) GetFiles() []*File {
+	if x != nil {
+		return x.Files
+	}
+	return nil
+}
+
+// A file of a sandbox. The path is relative to its working directory.
+type File struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	Content       []byte                 `protobuf:"bytes,2,opt,name=content,proto3" json:"content,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *File) Reset() {
+	*x = File{}
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *File) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*File) ProtoMessage() {}
+
+func (x *File) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use File.ProtoReflect.Descriptor instead.
+func (*File) Descriptor() ([]byte, []int) {
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *File) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *File) GetContent() []byte {
+	if x != nil {
+		return x.Content
+	}
+	return nil
+}
+
 type TaskResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
@@ -184,7 +245,7 @@ type TaskResponse struct {
 
 func (x *TaskResponse) Reset() {
 	*x = TaskResponse{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[1]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -196,7 +257,7 @@ func (x *TaskResponse) String() string {
 func (*TaskResponse) ProtoMessage() {}
 
 func (x *TaskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[1]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -209,7 +270,7 @@ func (x *TaskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskResponse.ProtoReflect.Descriptor instead.
 func (*TaskResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{1}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *TaskResponse) GetTaskId() string {
@@ -245,7 +306,7 @@ type ClientTaskRequest struct {
 
 func (x *ClientTaskRequest) Reset() {
 	*x = ClientTaskRequest{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[2]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -257,7 +318,7 @@ func (x *ClientTaskRequest) String() string {
 func (*ClientTaskRequest) ProtoMessage() {}
 
 func (x *ClientTaskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[2]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -270,7 +331,7 @@ func (x *ClientTaskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClientTaskRequest.ProtoReflect.Descriptor instead.
 func (*ClientTaskRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{2}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *ClientTaskRequest) GetNamespace() string {
@@ -311,7 +372,7 @@ type ClientTaskResponse struct {
 
 func (x *ClientTaskResponse) Reset() {
 	*x = ClientTaskResponse{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[3]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -323,7 +384,7 @@ func (x *ClientTaskResponse) String() string {
 func (*ClientTaskResponse) ProtoMessage() {}
 
 func (x *ClientTaskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[3]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -336,7 +397,7 @@ func (x *ClientTaskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClientTaskResponse.ProtoReflect.Descriptor instead.
 func (*ClientTaskResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{3}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *ClientTaskResponse) GetTaskId() string {
@@ -364,7 +425,7 @@ type CancelTaskRequest struct {
 
 func (x *CancelTaskRequest) Reset() {
 	*x = CancelTaskRequest{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[4]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -376,7 +437,7 @@ func (x *CancelTaskRequest) String() string {
 func (*CancelTaskRequest) ProtoMessage() {}
 
 func (x *CancelTaskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[4]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -389,7 +450,7 @@ func (x *CancelTaskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelTaskRequest.ProtoReflect.Descriptor instead.
 func (*CancelTaskRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{4}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *CancelTaskRequest) GetTaskId() string {
@@ -423,7 +484,7 @@ type CancelTaskResponse struct {
 
 func (x *CancelTaskResponse) Reset() {
 	*x = CancelTaskResponse{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[5]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -435,7 +496,7 @@ func (x *CancelTaskResponse) String() string {
 func (*CancelTaskResponse) ProtoMessage() {}
 
 func (x *CancelTaskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[5]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -448,7 +509,7 @@ func (x *CancelTaskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelTaskResponse.ProtoReflect.Descriptor instead.
 func (*CancelTaskResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{5}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *CancelTaskResponse) GetCancelled() bool {
@@ -482,7 +543,7 @@ type HeartbeatRequest struct {
 
 func (x *HeartbeatRequest) Reset() {
 	*x = HeartbeatRequest{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[6]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -494,7 +555,7 @@ func (x *HeartbeatRequest) String() string {
 func (*HeartbeatRequest) ProtoMessage() {}
 
 func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[6]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -507,7 +568,7 @@ func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatRequest.ProtoReflect.Descriptor instead.
 func (*HeartbeatRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{6}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *HeartbeatRequest) GetWorkerId() uint32 {
@@ -583,7 +644,7 @@ type HeldTask struct {
 
 func (x *HeldTask) Reset() {
 	*x = HeldTask{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[7]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -595,7 +656,7 @@ func (x *HeldTask) String() string {
 func (*HeldTask) ProtoMessage() {}
 
 func (x *HeldTask) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[7]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -608,7 +669,7 @@ func (x *HeldTask) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeldTask.ProtoReflect.Descriptor instead.
 func (*HeldTask) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{7}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *HeldTask) GetTaskId() string {
@@ -634,7 +695,7 @@ type HeartbeatResponse struct {
 
 func (x *HeartbeatResponse) Reset() {
 	*x = HeartbeatResponse{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[8]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -646,7 +707,7 @@ func (x *HeartbeatResponse) String() string {
 func (*HeartbeatResponse) ProtoMessage() {}
 
 func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[8]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -659,7 +720,7 @@ func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatResponse.ProtoReflect.Descriptor instead.
 func (*HeartbeatResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{8}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *HeartbeatResponse) GetAcknowledged() bool {
@@ -682,14 +743,18 @@ type UpdateTaskStatusRequest struct {
 	RetryAfterSeconds int32 `protobuf:"varint,7,opt,name=retry_after_seconds,json=retryAfterSeconds,proto3" json:"retry_after_seconds,omitempty"`
 	Permanent         bool  `protobuf:"varint,8,opt,name=permanent,proto3" json:"permanent,omitempty"`
 	// Language model usage of this attempt (llm tasks).
-	LlmUsage      *LLMUsage `protobuf:"bytes,9,opt,name=llm_usage,json=llmUsage,proto3" json:"llm_usage,omitempty"`
+	LlmUsage *LLMUsage `protobuf:"bytes,9,opt,name=llm_usage,json=llmUsage,proto3" json:"llm_usage,omitempty"`
+	// What became of a sandboxed program (JSON), and the files it left. Set
+	// when the program ran, whether it succeeded or not.
+	SandboxJson   []byte  `protobuf:"bytes,10,opt,name=sandbox_json,json=sandboxJson,proto3" json:"sandbox_json,omitempty"`
+	Files         []*File `protobuf:"bytes,11,rep,name=files,proto3" json:"files,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UpdateTaskStatusRequest) Reset() {
 	*x = UpdateTaskStatusRequest{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[9]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -701,7 +766,7 @@ func (x *UpdateTaskStatusRequest) String() string {
 func (*UpdateTaskStatusRequest) ProtoMessage() {}
 
 func (x *UpdateTaskStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[9]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -714,7 +779,7 @@ func (x *UpdateTaskStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateTaskStatusRequest.ProtoReflect.Descriptor instead.
 func (*UpdateTaskStatusRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{9}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *UpdateTaskStatusRequest) GetTaskId() string {
@@ -780,6 +845,20 @@ func (x *UpdateTaskStatusRequest) GetLlmUsage() *LLMUsage {
 	return nil
 }
 
+func (x *UpdateTaskStatusRequest) GetSandboxJson() []byte {
+	if x != nil {
+		return x.SandboxJson
+	}
+	return nil
+}
+
+func (x *UpdateTaskStatusRequest) GetFiles() []*File {
+	if x != nil {
+		return x.Files
+	}
+	return nil
+}
+
 type LLMUsage struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Model         string                 `protobuf:"bytes,1,opt,name=model,proto3" json:"model,omitempty"`
@@ -792,7 +871,7 @@ type LLMUsage struct {
 
 func (x *LLMUsage) Reset() {
 	*x = LLMUsage{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[10]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -804,7 +883,7 @@ func (x *LLMUsage) String() string {
 func (*LLMUsage) ProtoMessage() {}
 
 func (x *LLMUsage) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[10]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -817,7 +896,7 @@ func (x *LLMUsage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LLMUsage.ProtoReflect.Descriptor instead.
 func (*LLMUsage) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{10}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *LLMUsage) GetModel() string {
@@ -857,7 +936,7 @@ type UpdateTaskStatusResponse struct {
 
 func (x *UpdateTaskStatusResponse) Reset() {
 	*x = UpdateTaskStatusResponse{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[11]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -869,7 +948,7 @@ func (x *UpdateTaskStatusResponse) String() string {
 func (*UpdateTaskStatusResponse) ProtoMessage() {}
 
 func (x *UpdateTaskStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[11]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -882,7 +961,7 @@ func (x *UpdateTaskStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateTaskStatusResponse.ProtoReflect.Descriptor instead.
 func (*UpdateTaskStatusResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{11}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *UpdateTaskStatusResponse) GetShouldRetry() bool {
@@ -905,7 +984,7 @@ type WorkflowRequest struct {
 
 func (x *WorkflowRequest) Reset() {
 	*x = WorkflowRequest{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[12]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -917,7 +996,7 @@ func (x *WorkflowRequest) String() string {
 func (*WorkflowRequest) ProtoMessage() {}
 
 func (x *WorkflowRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[12]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -930,7 +1009,7 @@ func (x *WorkflowRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkflowRequest.ProtoReflect.Descriptor instead.
 func (*WorkflowRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{12}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *WorkflowRequest) GetNamespace() string {
@@ -978,7 +1057,7 @@ type WorkflowResponse struct {
 
 func (x *WorkflowResponse) Reset() {
 	*x = WorkflowResponse{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[13]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -990,7 +1069,7 @@ func (x *WorkflowResponse) String() string {
 func (*WorkflowResponse) ProtoMessage() {}
 
 func (x *WorkflowResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[13]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1003,7 +1082,7 @@ func (x *WorkflowResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkflowResponse.ProtoReflect.Descriptor instead.
 func (*WorkflowResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{13}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *WorkflowResponse) GetWorkflowId() string {
@@ -1034,7 +1113,7 @@ type ForkWorkflowRequest struct {
 
 func (x *ForkWorkflowRequest) Reset() {
 	*x = ForkWorkflowRequest{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[14]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1046,7 +1125,7 @@ func (x *ForkWorkflowRequest) String() string {
 func (*ForkWorkflowRequest) ProtoMessage() {}
 
 func (x *ForkWorkflowRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[14]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1059,7 +1138,7 @@ func (x *ForkWorkflowRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForkWorkflowRequest.ProtoReflect.Descriptor instead.
 func (*ForkWorkflowRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{14}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ForkWorkflowRequest) GetWorkflowId() string {
@@ -1114,7 +1193,7 @@ type CancelWorkflowRequest struct {
 
 func (x *CancelWorkflowRequest) Reset() {
 	*x = CancelWorkflowRequest{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[15]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1126,7 +1205,7 @@ func (x *CancelWorkflowRequest) String() string {
 func (*CancelWorkflowRequest) ProtoMessage() {}
 
 func (x *CancelWorkflowRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[15]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1139,7 +1218,7 @@ func (x *CancelWorkflowRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelWorkflowRequest.ProtoReflect.Descriptor instead.
 func (*CancelWorkflowRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{15}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *CancelWorkflowRequest) GetWorkflowId() string {
@@ -1166,7 +1245,7 @@ type CancelWorkflowResponse struct {
 
 func (x *CancelWorkflowResponse) Reset() {
 	*x = CancelWorkflowResponse{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[16]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1178,7 +1257,7 @@ func (x *CancelWorkflowResponse) String() string {
 func (*CancelWorkflowResponse) ProtoMessage() {}
 
 func (x *CancelWorkflowResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[16]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1191,7 +1270,7 @@ func (x *CancelWorkflowResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelWorkflowResponse.ProtoReflect.Descriptor instead.
 func (*CancelWorkflowResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{16}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *CancelWorkflowResponse) GetCancelled() bool {
@@ -1212,7 +1291,7 @@ type TaskOutputRequest struct {
 
 func (x *TaskOutputRequest) Reset() {
 	*x = TaskOutputRequest{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[17]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1224,7 +1303,7 @@ func (x *TaskOutputRequest) String() string {
 func (*TaskOutputRequest) ProtoMessage() {}
 
 func (x *TaskOutputRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[17]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1237,7 +1316,7 @@ func (x *TaskOutputRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskOutputRequest.ProtoReflect.Descriptor instead.
 func (*TaskOutputRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{17}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *TaskOutputRequest) GetTaskId() string {
@@ -1273,7 +1352,7 @@ type TaskOutputResponse struct {
 
 func (x *TaskOutputResponse) Reset() {
 	*x = TaskOutputResponse{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[18]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1285,7 +1364,7 @@ func (x *TaskOutputResponse) String() string {
 func (*TaskOutputResponse) ProtoMessage() {}
 
 func (x *TaskOutputResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[18]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1298,7 +1377,7 @@ func (x *TaskOutputResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskOutputResponse.ProtoReflect.Descriptor instead.
 func (*TaskOutputResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{18}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *TaskOutputResponse) GetRunning() bool {
@@ -1336,7 +1415,7 @@ type DecideStepRequest struct {
 
 func (x *DecideStepRequest) Reset() {
 	*x = DecideStepRequest{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[19]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1348,7 +1427,7 @@ func (x *DecideStepRequest) String() string {
 func (*DecideStepRequest) ProtoMessage() {}
 
 func (x *DecideStepRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[19]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1361,7 +1440,7 @@ func (x *DecideStepRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecideStepRequest.ProtoReflect.Descriptor instead.
 func (*DecideStepRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{19}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *DecideStepRequest) GetWorkflowId() string {
@@ -1414,7 +1493,7 @@ type DecideStepResponse struct {
 
 func (x *DecideStepResponse) Reset() {
 	*x = DecideStepResponse{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[20]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1426,7 +1505,7 @@ func (x *DecideStepResponse) String() string {
 func (*DecideStepResponse) ProtoMessage() {}
 
 func (x *DecideStepResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[20]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1439,7 +1518,7 @@ func (x *DecideStepResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecideStepResponse.ProtoReflect.Descriptor instead.
 func (*DecideStepResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{20}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{21}
 }
 
 type SignalRequest struct {
@@ -1455,7 +1534,7 @@ type SignalRequest struct {
 
 func (x *SignalRequest) Reset() {
 	*x = SignalRequest{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[21]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1467,7 +1546,7 @@ func (x *SignalRequest) String() string {
 func (*SignalRequest) ProtoMessage() {}
 
 func (x *SignalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[21]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1480,7 +1559,7 @@ func (x *SignalRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignalRequest.ProtoReflect.Descriptor instead.
 func (*SignalRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{21}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *SignalRequest) GetWorkflowId() string {
@@ -1527,7 +1606,7 @@ type SignalResponse struct {
 
 func (x *SignalResponse) Reset() {
 	*x = SignalResponse{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[22]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1539,7 +1618,7 @@ func (x *SignalResponse) String() string {
 func (*SignalResponse) ProtoMessage() {}
 
 func (x *SignalResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[22]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1552,7 +1631,7 @@ func (x *SignalResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignalResponse.ProtoReflect.Descriptor instead.
 func (*SignalResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{22}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *SignalResponse) GetDelivered() bool {
@@ -1579,7 +1658,7 @@ type PollCodeRequest struct {
 
 func (x *PollCodeRequest) Reset() {
 	*x = PollCodeRequest{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[23]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1591,7 +1670,7 @@ func (x *PollCodeRequest) String() string {
 func (*PollCodeRequest) ProtoMessage() {}
 
 func (x *PollCodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[23]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1604,7 +1683,7 @@ func (x *PollCodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollCodeRequest.ProtoReflect.Descriptor instead.
 func (*PollCodeRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{23}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *PollCodeRequest) GetNamespace() string {
@@ -1680,7 +1759,7 @@ type CodeVersion struct {
 
 func (x *CodeVersion) Reset() {
 	*x = CodeVersion{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[24]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1692,7 +1771,7 @@ func (x *CodeVersion) String() string {
 func (*CodeVersion) ProtoMessage() {}
 
 func (x *CodeVersion) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[24]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1705,7 +1784,7 @@ func (x *CodeVersion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodeVersion.ProtoReflect.Descriptor instead.
 func (*CodeVersion) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{24}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *CodeVersion) GetWorkflow() string {
@@ -1731,7 +1810,7 @@ type PollCodeResponse struct {
 
 func (x *PollCodeResponse) Reset() {
 	*x = PollCodeResponse{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[25]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1743,7 +1822,7 @@ func (x *PollCodeResponse) String() string {
 func (*PollCodeResponse) ProtoMessage() {}
 
 func (x *PollCodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[25]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1756,7 +1835,7 @@ func (x *PollCodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollCodeResponse.ProtoReflect.Descriptor instead.
 func (*PollCodeResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{25}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *PollCodeResponse) GetTurns() []*HeldTask {
@@ -1787,7 +1866,7 @@ type StartCodeStepRequest struct {
 
 func (x *StartCodeStepRequest) Reset() {
 	*x = StartCodeStepRequest{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[26]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1799,7 +1878,7 @@ func (x *StartCodeStepRequest) String() string {
 func (*StartCodeStepRequest) ProtoMessage() {}
 
 func (x *StartCodeStepRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[26]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1812,7 +1891,7 @@ func (x *StartCodeStepRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartCodeStepRequest.ProtoReflect.Descriptor instead.
 func (*StartCodeStepRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{26}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *StartCodeStepRequest) GetTaskId() string {
@@ -1916,7 +1995,7 @@ type StartCodeStepResponse struct {
 
 func (x *StartCodeStepResponse) Reset() {
 	*x = StartCodeStepResponse{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[27]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1928,7 +2007,7 @@ func (x *StartCodeStepResponse) String() string {
 func (*StartCodeStepResponse) ProtoMessage() {}
 
 func (x *StartCodeStepResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[27]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1941,7 +2020,7 @@ func (x *StartCodeStepResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartCodeStepResponse.ProtoReflect.Descriptor instead.
 func (*StartCodeStepResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{27}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *StartCodeStepResponse) GetCancelled() bool {
@@ -1976,7 +2055,7 @@ type EndCodeTurnRequest struct {
 
 func (x *EndCodeTurnRequest) Reset() {
 	*x = EndCodeTurnRequest{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[28]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1988,7 +2067,7 @@ func (x *EndCodeTurnRequest) String() string {
 func (*EndCodeTurnRequest) ProtoMessage() {}
 
 func (x *EndCodeTurnRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[28]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2001,7 +2080,7 @@ func (x *EndCodeTurnRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndCodeTurnRequest.ProtoReflect.Descriptor instead.
 func (*EndCodeTurnRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{28}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *EndCodeTurnRequest) GetTaskId() string {
@@ -2069,7 +2148,7 @@ type EndCodeTurnResponse struct {
 
 func (x *EndCodeTurnResponse) Reset() {
 	*x = EndCodeTurnResponse{}
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[29]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2081,7 +2160,7 @@ func (x *EndCodeTurnResponse) String() string {
 func (*EndCodeTurnResponse) ProtoMessage() {}
 
 func (x *EndCodeTurnResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_grpcapi_api_proto_msgTypes[29]
+	mi := &file_pkg_grpcapi_api_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2094,7 +2173,7 @@ func (x *EndCodeTurnResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndCodeTurnResponse.ProtoReflect.Descriptor instead.
 func (*EndCodeTurnResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{29}
+	return file_pkg_grpcapi_api_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *EndCodeTurnResponse) GetCancelled() bool {
@@ -2108,7 +2187,7 @@ var File_pkg_grpcapi_api_proto protoreflect.FileDescriptor
 
 const file_pkg_grpcapi_api_proto_rawDesc = "" +
 	"\n" +
-	"\x15pkg/grpcapi/api.proto\x12\agrpcapi\"\xb8\x02\n" +
+	"\x15pkg/grpcapi/api.proto\x12\agrpcapi\"\xdd\x02\n" +
 	"\vTaskRequest\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x12\n" +
 	"\x04data\x18\x02 \x01(\tR\x04data\x12'\n" +
@@ -2118,10 +2197,14 @@ const file_pkg_grpcapi_api_proto_rawDesc = "" +
 	"\x04type\x18\x05 \x01(\tR\x04type\x12\x1b\n" +
 	"\tspec_json\x18\x06 \x01(\fR\bspecJson\x12/\n" +
 	"\x03env\x18\a \x03(\v2\x1d.grpcapi.TaskRequest.EnvEntryR\x03env\x12\x18\n" +
-	"\aattempt\x18\b \x01(\x05R\aattempt\x1a6\n" +
+	"\aattempt\x18\b \x01(\x05R\aattempt\x12#\n" +
+	"\x05files\x18\t \x03(\v2\r.grpcapi.FileR\x05files\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"[\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"4\n" +
+	"\x04File\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\tR\x04path\x12\x18\n" +
+	"\acontent\x18\x02 \x01(\fR\acontent\"[\n" +
 	"\fTaskResponse\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x18\n" +
@@ -2158,7 +2241,7 @@ const file_pkg_grpcapi_api_proto_rawDesc = "" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x18\n" +
 	"\aattempt\x18\x02 \x01(\x05R\aattempt\"7\n" +
 	"\x11HeartbeatResponse\x12\"\n" +
-	"\facknowledged\x18\x01 \x01(\bR\facknowledged\"\xb9\x03\n" +
+	"\facknowledged\x18\x01 \x01(\bR\facknowledged\"\x81\x04\n" +
 	"\x17UpdateTaskStatusRequest\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12+\n" +
 	"\x06status\x18\x02 \x01(\x0e2\x13.grpcapi.TaskStatusR\x06status\x12\x16\n" +
@@ -2168,7 +2251,10 @@ const file_pkg_grpcapi_api_proto_rawDesc = "" +
 	"\aattempt\x18\x06 \x01(\x05R\aattempt\x12.\n" +
 	"\x13retry_after_seconds\x18\a \x01(\x05R\x11retryAfterSeconds\x12\x1c\n" +
 	"\tpermanent\x18\b \x01(\bR\tpermanent\x12.\n" +
-	"\tllm_usage\x18\t \x01(\v2\x11.grpcapi.LLMUsageR\bllmUsage\x1a:\n" +
+	"\tllm_usage\x18\t \x01(\v2\x11.grpcapi.LLMUsageR\bllmUsage\x12!\n" +
+	"\fsandbox_json\x18\n" +
+	" \x01(\fR\vsandboxJson\x12#\n" +
+	"\x05files\x18\v \x03(\v2\r.grpcapi.FileR\x05files\x1a:\n" +
 	"\fOutputsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x83\x01\n" +
@@ -2323,90 +2409,93 @@ func file_pkg_grpcapi_api_proto_rawDescGZIP() []byte {
 }
 
 var file_pkg_grpcapi_api_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_pkg_grpcapi_api_proto_msgTypes = make([]protoimpl.MessageInfo, 33)
+var file_pkg_grpcapi_api_proto_msgTypes = make([]protoimpl.MessageInfo, 34)
 var file_pkg_grpcapi_api_proto_goTypes = []any{
 	(TaskStatus)(0),                  // 0: grpcapi.TaskStatus
 	(*TaskRequest)(nil),              // 1: grpcapi.TaskRequest
-	(*TaskResponse)(nil),             // 2: grpcapi.TaskResponse
-	(*ClientTaskRequest)(nil),        // 3: grpcapi.ClientTaskRequest
-	(*ClientTaskResponse)(nil),       // 4: grpcapi.ClientTaskResponse
-	(*CancelTaskRequest)(nil),        // 5: grpcapi.CancelTaskRequest
-	(*CancelTaskResponse)(nil),       // 6: grpcapi.CancelTaskResponse
-	(*HeartbeatRequest)(nil),         // 7: grpcapi.HeartbeatRequest
-	(*HeldTask)(nil),                 // 8: grpcapi.HeldTask
-	(*HeartbeatResponse)(nil),        // 9: grpcapi.HeartbeatResponse
-	(*UpdateTaskStatusRequest)(nil),  // 10: grpcapi.UpdateTaskStatusRequest
-	(*LLMUsage)(nil),                 // 11: grpcapi.LLMUsage
-	(*UpdateTaskStatusResponse)(nil), // 12: grpcapi.UpdateTaskStatusResponse
-	(*WorkflowRequest)(nil),          // 13: grpcapi.WorkflowRequest
-	(*WorkflowResponse)(nil),         // 14: grpcapi.WorkflowResponse
-	(*ForkWorkflowRequest)(nil),      // 15: grpcapi.ForkWorkflowRequest
-	(*CancelWorkflowRequest)(nil),    // 16: grpcapi.CancelWorkflowRequest
-	(*CancelWorkflowResponse)(nil),   // 17: grpcapi.CancelWorkflowResponse
-	(*TaskOutputRequest)(nil),        // 18: grpcapi.TaskOutputRequest
-	(*TaskOutputResponse)(nil),       // 19: grpcapi.TaskOutputResponse
-	(*DecideStepRequest)(nil),        // 20: grpcapi.DecideStepRequest
-	(*DecideStepResponse)(nil),       // 21: grpcapi.DecideStepResponse
-	(*SignalRequest)(nil),            // 22: grpcapi.SignalRequest
-	(*SignalResponse)(nil),           // 23: grpcapi.SignalResponse
-	(*PollCodeRequest)(nil),          // 24: grpcapi.PollCodeRequest
-	(*CodeVersion)(nil),              // 25: grpcapi.CodeVersion
-	(*PollCodeResponse)(nil),         // 26: grpcapi.PollCodeResponse
-	(*StartCodeStepRequest)(nil),     // 27: grpcapi.StartCodeStepRequest
-	(*StartCodeStepResponse)(nil),    // 28: grpcapi.StartCodeStepResponse
-	(*EndCodeTurnRequest)(nil),       // 29: grpcapi.EndCodeTurnRequest
-	(*EndCodeTurnResponse)(nil),      // 30: grpcapi.EndCodeTurnResponse
-	nil,                              // 31: grpcapi.TaskRequest.EnvEntry
-	nil,                              // 32: grpcapi.HeartbeatRequest.LabelsEntry
-	nil,                              // 33: grpcapi.UpdateTaskStatusRequest.OutputsEntry
+	(*File)(nil),                     // 2: grpcapi.File
+	(*TaskResponse)(nil),             // 3: grpcapi.TaskResponse
+	(*ClientTaskRequest)(nil),        // 4: grpcapi.ClientTaskRequest
+	(*ClientTaskResponse)(nil),       // 5: grpcapi.ClientTaskResponse
+	(*CancelTaskRequest)(nil),        // 6: grpcapi.CancelTaskRequest
+	(*CancelTaskResponse)(nil),       // 7: grpcapi.CancelTaskResponse
+	(*HeartbeatRequest)(nil),         // 8: grpcapi.HeartbeatRequest
+	(*HeldTask)(nil),                 // 9: grpcapi.HeldTask
+	(*HeartbeatResponse)(nil),        // 10: grpcapi.HeartbeatResponse
+	(*UpdateTaskStatusRequest)(nil),  // 11: grpcapi.UpdateTaskStatusRequest
+	(*LLMUsage)(nil),                 // 12: grpcapi.LLMUsage
+	(*UpdateTaskStatusResponse)(nil), // 13: grpcapi.UpdateTaskStatusResponse
+	(*WorkflowRequest)(nil),          // 14: grpcapi.WorkflowRequest
+	(*WorkflowResponse)(nil),         // 15: grpcapi.WorkflowResponse
+	(*ForkWorkflowRequest)(nil),      // 16: grpcapi.ForkWorkflowRequest
+	(*CancelWorkflowRequest)(nil),    // 17: grpcapi.CancelWorkflowRequest
+	(*CancelWorkflowResponse)(nil),   // 18: grpcapi.CancelWorkflowResponse
+	(*TaskOutputRequest)(nil),        // 19: grpcapi.TaskOutputRequest
+	(*TaskOutputResponse)(nil),       // 20: grpcapi.TaskOutputResponse
+	(*DecideStepRequest)(nil),        // 21: grpcapi.DecideStepRequest
+	(*DecideStepResponse)(nil),       // 22: grpcapi.DecideStepResponse
+	(*SignalRequest)(nil),            // 23: grpcapi.SignalRequest
+	(*SignalResponse)(nil),           // 24: grpcapi.SignalResponse
+	(*PollCodeRequest)(nil),          // 25: grpcapi.PollCodeRequest
+	(*CodeVersion)(nil),              // 26: grpcapi.CodeVersion
+	(*PollCodeResponse)(nil),         // 27: grpcapi.PollCodeResponse
+	(*StartCodeStepRequest)(nil),     // 28: grpcapi.StartCodeStepRequest
+	(*StartCodeStepResponse)(nil),    // 29: grpcapi.StartCodeStepResponse
+	(*EndCodeTurnRequest)(nil),       // 30: grpcapi.EndCodeTurnRequest
+	(*EndCodeTurnResponse)(nil),      // 31: grpcapi.EndCodeTurnResponse
+	nil,                              // 32: grpcapi.TaskRequest.EnvEntry
+	nil,                              // 33: grpcapi.HeartbeatRequest.LabelsEntry
+	nil,                              // 34: grpcapi.UpdateTaskStatusRequest.OutputsEntry
 }
 var file_pkg_grpcapi_api_proto_depIdxs = []int32{
-	31, // 0: grpcapi.TaskRequest.env:type_name -> grpcapi.TaskRequest.EnvEntry
-	32, // 1: grpcapi.HeartbeatRequest.labels:type_name -> grpcapi.HeartbeatRequest.LabelsEntry
-	8,  // 2: grpcapi.HeartbeatRequest.tasks:type_name -> grpcapi.HeldTask
-	0,  // 3: grpcapi.UpdateTaskStatusRequest.status:type_name -> grpcapi.TaskStatus
-	33, // 4: grpcapi.UpdateTaskStatusRequest.outputs:type_name -> grpcapi.UpdateTaskStatusRequest.OutputsEntry
-	11, // 5: grpcapi.UpdateTaskStatusRequest.llm_usage:type_name -> grpcapi.LLMUsage
-	25, // 6: grpcapi.PollCodeRequest.serves:type_name -> grpcapi.CodeVersion
-	8,  // 7: grpcapi.PollCodeRequest.held:type_name -> grpcapi.HeldTask
-	8,  // 8: grpcapi.PollCodeResponse.turns:type_name -> grpcapi.HeldTask
-	1,  // 9: grpcapi.WorkerService.SubmitTask:input_type -> grpcapi.TaskRequest
-	5,  // 10: grpcapi.WorkerService.CancelTask:input_type -> grpcapi.CancelTaskRequest
-	18, // 11: grpcapi.WorkerService.GetTaskOutput:input_type -> grpcapi.TaskOutputRequest
-	3,  // 12: grpcapi.CoordinatorService.SubmitTask:input_type -> grpcapi.ClientTaskRequest
-	5,  // 13: grpcapi.CoordinatorService.CancelTask:input_type -> grpcapi.CancelTaskRequest
-	7,  // 14: grpcapi.CoordinatorService.SendHeartbeat:input_type -> grpcapi.HeartbeatRequest
-	10, // 15: grpcapi.CoordinatorService.UpdateTaskStatus:input_type -> grpcapi.UpdateTaskStatusRequest
-	13, // 16: grpcapi.CoordinatorService.SubmitWorkflow:input_type -> grpcapi.WorkflowRequest
-	15, // 17: grpcapi.CoordinatorService.ForkWorkflow:input_type -> grpcapi.ForkWorkflowRequest
-	16, // 18: grpcapi.CoordinatorService.CancelWorkflow:input_type -> grpcapi.CancelWorkflowRequest
-	18, // 19: grpcapi.CoordinatorService.GetTaskOutput:input_type -> grpcapi.TaskOutputRequest
-	20, // 20: grpcapi.CoordinatorService.DecideStep:input_type -> grpcapi.DecideStepRequest
-	22, // 21: grpcapi.CoordinatorService.SignalWorkflow:input_type -> grpcapi.SignalRequest
-	24, // 22: grpcapi.CoordinatorService.PollCode:input_type -> grpcapi.PollCodeRequest
-	27, // 23: grpcapi.CoordinatorService.StartCodeStep:input_type -> grpcapi.StartCodeStepRequest
-	29, // 24: grpcapi.CoordinatorService.EndCodeTurn:input_type -> grpcapi.EndCodeTurnRequest
-	2,  // 25: grpcapi.WorkerService.SubmitTask:output_type -> grpcapi.TaskResponse
-	6,  // 26: grpcapi.WorkerService.CancelTask:output_type -> grpcapi.CancelTaskResponse
-	19, // 27: grpcapi.WorkerService.GetTaskOutput:output_type -> grpcapi.TaskOutputResponse
-	4,  // 28: grpcapi.CoordinatorService.SubmitTask:output_type -> grpcapi.ClientTaskResponse
-	6,  // 29: grpcapi.CoordinatorService.CancelTask:output_type -> grpcapi.CancelTaskResponse
-	9,  // 30: grpcapi.CoordinatorService.SendHeartbeat:output_type -> grpcapi.HeartbeatResponse
-	12, // 31: grpcapi.CoordinatorService.UpdateTaskStatus:output_type -> grpcapi.UpdateTaskStatusResponse
-	14, // 32: grpcapi.CoordinatorService.SubmitWorkflow:output_type -> grpcapi.WorkflowResponse
-	14, // 33: grpcapi.CoordinatorService.ForkWorkflow:output_type -> grpcapi.WorkflowResponse
-	17, // 34: grpcapi.CoordinatorService.CancelWorkflow:output_type -> grpcapi.CancelWorkflowResponse
-	19, // 35: grpcapi.CoordinatorService.GetTaskOutput:output_type -> grpcapi.TaskOutputResponse
-	21, // 36: grpcapi.CoordinatorService.DecideStep:output_type -> grpcapi.DecideStepResponse
-	23, // 37: grpcapi.CoordinatorService.SignalWorkflow:output_type -> grpcapi.SignalResponse
-	26, // 38: grpcapi.CoordinatorService.PollCode:output_type -> grpcapi.PollCodeResponse
-	28, // 39: grpcapi.CoordinatorService.StartCodeStep:output_type -> grpcapi.StartCodeStepResponse
-	30, // 40: grpcapi.CoordinatorService.EndCodeTurn:output_type -> grpcapi.EndCodeTurnResponse
-	25, // [25:41] is the sub-list for method output_type
-	9,  // [9:25] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	32, // 0: grpcapi.TaskRequest.env:type_name -> grpcapi.TaskRequest.EnvEntry
+	2,  // 1: grpcapi.TaskRequest.files:type_name -> grpcapi.File
+	33, // 2: grpcapi.HeartbeatRequest.labels:type_name -> grpcapi.HeartbeatRequest.LabelsEntry
+	9,  // 3: grpcapi.HeartbeatRequest.tasks:type_name -> grpcapi.HeldTask
+	0,  // 4: grpcapi.UpdateTaskStatusRequest.status:type_name -> grpcapi.TaskStatus
+	34, // 5: grpcapi.UpdateTaskStatusRequest.outputs:type_name -> grpcapi.UpdateTaskStatusRequest.OutputsEntry
+	12, // 6: grpcapi.UpdateTaskStatusRequest.llm_usage:type_name -> grpcapi.LLMUsage
+	2,  // 7: grpcapi.UpdateTaskStatusRequest.files:type_name -> grpcapi.File
+	26, // 8: grpcapi.PollCodeRequest.serves:type_name -> grpcapi.CodeVersion
+	9,  // 9: grpcapi.PollCodeRequest.held:type_name -> grpcapi.HeldTask
+	9,  // 10: grpcapi.PollCodeResponse.turns:type_name -> grpcapi.HeldTask
+	1,  // 11: grpcapi.WorkerService.SubmitTask:input_type -> grpcapi.TaskRequest
+	6,  // 12: grpcapi.WorkerService.CancelTask:input_type -> grpcapi.CancelTaskRequest
+	19, // 13: grpcapi.WorkerService.GetTaskOutput:input_type -> grpcapi.TaskOutputRequest
+	4,  // 14: grpcapi.CoordinatorService.SubmitTask:input_type -> grpcapi.ClientTaskRequest
+	6,  // 15: grpcapi.CoordinatorService.CancelTask:input_type -> grpcapi.CancelTaskRequest
+	8,  // 16: grpcapi.CoordinatorService.SendHeartbeat:input_type -> grpcapi.HeartbeatRequest
+	11, // 17: grpcapi.CoordinatorService.UpdateTaskStatus:input_type -> grpcapi.UpdateTaskStatusRequest
+	14, // 18: grpcapi.CoordinatorService.SubmitWorkflow:input_type -> grpcapi.WorkflowRequest
+	16, // 19: grpcapi.CoordinatorService.ForkWorkflow:input_type -> grpcapi.ForkWorkflowRequest
+	17, // 20: grpcapi.CoordinatorService.CancelWorkflow:input_type -> grpcapi.CancelWorkflowRequest
+	19, // 21: grpcapi.CoordinatorService.GetTaskOutput:input_type -> grpcapi.TaskOutputRequest
+	21, // 22: grpcapi.CoordinatorService.DecideStep:input_type -> grpcapi.DecideStepRequest
+	23, // 23: grpcapi.CoordinatorService.SignalWorkflow:input_type -> grpcapi.SignalRequest
+	25, // 24: grpcapi.CoordinatorService.PollCode:input_type -> grpcapi.PollCodeRequest
+	28, // 25: grpcapi.CoordinatorService.StartCodeStep:input_type -> grpcapi.StartCodeStepRequest
+	30, // 26: grpcapi.CoordinatorService.EndCodeTurn:input_type -> grpcapi.EndCodeTurnRequest
+	3,  // 27: grpcapi.WorkerService.SubmitTask:output_type -> grpcapi.TaskResponse
+	7,  // 28: grpcapi.WorkerService.CancelTask:output_type -> grpcapi.CancelTaskResponse
+	20, // 29: grpcapi.WorkerService.GetTaskOutput:output_type -> grpcapi.TaskOutputResponse
+	5,  // 30: grpcapi.CoordinatorService.SubmitTask:output_type -> grpcapi.ClientTaskResponse
+	7,  // 31: grpcapi.CoordinatorService.CancelTask:output_type -> grpcapi.CancelTaskResponse
+	10, // 32: grpcapi.CoordinatorService.SendHeartbeat:output_type -> grpcapi.HeartbeatResponse
+	13, // 33: grpcapi.CoordinatorService.UpdateTaskStatus:output_type -> grpcapi.UpdateTaskStatusResponse
+	15, // 34: grpcapi.CoordinatorService.SubmitWorkflow:output_type -> grpcapi.WorkflowResponse
+	15, // 35: grpcapi.CoordinatorService.ForkWorkflow:output_type -> grpcapi.WorkflowResponse
+	18, // 36: grpcapi.CoordinatorService.CancelWorkflow:output_type -> grpcapi.CancelWorkflowResponse
+	20, // 37: grpcapi.CoordinatorService.GetTaskOutput:output_type -> grpcapi.TaskOutputResponse
+	22, // 38: grpcapi.CoordinatorService.DecideStep:output_type -> grpcapi.DecideStepResponse
+	24, // 39: grpcapi.CoordinatorService.SignalWorkflow:output_type -> grpcapi.SignalResponse
+	27, // 40: grpcapi.CoordinatorService.PollCode:output_type -> grpcapi.PollCodeResponse
+	29, // 41: grpcapi.CoordinatorService.StartCodeStep:output_type -> grpcapi.StartCodeStepResponse
+	31, // 42: grpcapi.CoordinatorService.EndCodeTurn:output_type -> grpcapi.EndCodeTurnResponse
+	27, // [27:43] is the sub-list for method output_type
+	11, // [11:27] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_pkg_grpcapi_api_proto_init() }
@@ -2420,7 +2509,7 @@ func file_pkg_grpcapi_api_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkg_grpcapi_api_proto_rawDesc), len(file_pkg_grpcapi_api_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   33,
+			NumMessages:   34,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

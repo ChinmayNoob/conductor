@@ -201,8 +201,8 @@ func Load() (*Config, error) {
 	collect(wrap("CONDUCTOR_WORKER_LABELS", err))
 	c.Worker.TaskTypes = splitList(os.Getenv("CONDUCTOR_WORKER_TASK_TYPES"))
 	for _, typ := range c.Worker.TaskTypes {
-		if !slices.Contains([]string{"shell", "http", "container", "k8s", "llm", "mcp"}, typ) {
-			collect(fmt.Errorf("CONDUCTOR_WORKER_TASK_TYPES: unknown task type %q (want shell, http, container, k8s, llm or mcp)", typ))
+		if !slices.Contains([]string{"shell", "http", "container", "k8s", "sandbox", "llm", "mcp"}, typ) {
+			collect(fmt.Errorf("CONDUCTOR_WORKER_TASK_TYPES: unknown task type %q (want shell, http, container, k8s, sandbox, llm or mcp)", typ))
 		}
 	}
 	c.Worker.Exclusive = splitList(os.Getenv("CONDUCTOR_WORKER_EXCLUSIVE"))

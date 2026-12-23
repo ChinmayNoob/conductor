@@ -265,7 +265,7 @@ func (s *Server) loseTasks(ctx context.Context, lost map[uuid.UUID]lostTask) {
 		l := lost[taskID]
 		s.log.Warn("Task lost", "task_id", taskID, "attempt", l.attempt, "reason", l.reason)
 		d, _ := s.tracked(taskID, l.attempt)
-		if _, err := s.failTask(ctx, taskID, l.attempt, d, "", "task lost: "+l.reason, retryAdvice{}); err != nil {
+		if _, err := s.failTask(ctx, taskID, l.attempt, d, "", "task lost: "+l.reason, nil, retryAdvice{}); err != nil {
 			s.log.Error("Failed to recover lost task", "task_id", taskID, "error", err)
 			continue
 		}
@@ -535,6 +535,26 @@ func (s *Server) sendTask(ctx context.Context, worker *Worker, t *db.Task) {
 	rpcCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
+	files, err := s.filesFor(rpcCtx, t)
+	if err != nil {
+		log.Warn("Can't get a task's files", "error", err)
+		var missing noFilesError
+		if errors.As(err, &missing) { // for every attempt
+			d, _ := s.tracked(t.ID, t.Attempt)
+			_, err = s.failTask(context.WithoutCancel(ctx), t.ID, t.Attempt, d, "", missing.Error(), nil, retryAdvice{permanent: true})
+			if err != nil {
+				log.Error("Failed to update task status", "error", err)
+			}
+		}
+		s.releaseTask(t.ID, t.Attempt)
+		if err != nil {
+			s.requeueTask(ctx, t.ID, t.Attempt)
+			return // the database has trouble: no need to hurry
+		}
+		s.wakeDispatcher()
+		return
+	}
+
 	resp, err := worker.client.SubmitTask(rpcCtx, &grpcapi.TaskRequest{
 		TaskId:         t.ID.String(),
 		Type:           t.Type,
@@ -544,6 +564,7 @@ func (s *Server) sendTask(ctx context.Context, worker *Worker, t *db.Task) {
 		TimeoutSeconds: int32(t.TimeoutSeconds),
 		RetryCount:     int32(t.RetryCount),
 		Attempt:        int32(t.Attempt),
+		Files:          files,
 	})
 
 	if err != nil {
@@ -1052,9 +1073,14 @@ func (s *Server) UpdateTaskStatus(ctx context.Context, req *grpcapi.UpdateTaskSt
 
 	case grpcapi.TaskStatus_COMPLETE:
 		var r db.TaskResult
-		r, err = s.writer.completed(db.CompleteReport{
+		report := db.CompleteReport{
 			ID: taskID, Attempt: attempt, WorkerID: int64(d.workerID), Output: req.Output, Outputs: req.Outputs,
-		})
+		}
+		if run := s.sandboxRunOf(req); run != nil {
+			r, err = s.completeSandbox(ctx, report, run)
+		} else {
+			r, err = s.writer.completed(report)
+		}
 		if err == nil {
 			s.releaseTask(taskID, attempt)
 			if r.Updated {
@@ -1070,7 +1096,7 @@ func (s *Server) UpdateTaskStatus(ctx context.Context, req *grpcapi.UpdateTaskSt
 
 	case grpcapi.TaskStatus_FAILED:
 		advice := retryAdvice{after: time.Duration(req.RetryAfterSeconds) * time.Second, permanent: req.Permanent}
-		shouldRetry, err = s.failTask(ctx, taskID, attempt, d, req.Output, req.ErrorMessage, advice)
+		shouldRetry, err = s.failTask(ctx, taskID, attempt, d, req.Output, req.ErrorMessage, s.sandboxRunOf(req), advice)
 		if err == nil {
 			s.releaseTask(taskID, attempt)
 		}
@@ -1094,7 +1120,7 @@ func (s *Server) UpdateTaskStatus(ctx context.Context, req *grpcapi.UpdateTaskSt
 // failTask records a failed attempt. The task is requeued if it has retries
 // left; otherwise it is marked FAILED and its workflow, if any, advances
 // (which starts compensation). It returns whether the task will be retried.
-func (s *Server) failTask(ctx context.Context, taskID uuid.UUID, attempt int, d dispatchedTask, output, errMsg string, advice retryAdvice) (bool, error) {
+func (s *Server) failTask(ctx context.Context, taskID uuid.UUID, attempt int, d dispatchedTask, output, errMsg string, run *sandboxRun, advice retryAdvice) (bool, error) {
 	log := s.log.With("task_id", taskID, "attempt", attempt)
 
 	var retrying bool
@@ -1107,7 +1133,10 @@ func (s *Server) failTask(ctx context.Context, taskID uuid.UUID, attempt int, d 
 			}
 		}
 		r, err = tx.MarkTaskFailed(ctx, taskID, attempt, int64(d.workerID), output, errMsg)
-		return err
+		if err != nil || run == nil || !r.Updated {
+			return err
+		}
+		return tx.SaveSandboxRun(ctx, taskID, attempt, run.result, run.files)
 	})
 	if err != nil {
 		return false, err

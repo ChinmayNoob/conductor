@@ -177,7 +177,7 @@ func retryElsewhere(t *testing.T, s *Server) (first, second *db.Task) {
 	t.Helper()
 	createTask(t, s, 3)
 	first = run(t, s, 1)
-	retrying, err := s.failTask(context.Background(), first.ID, 1, s.releaseTask(first.ID, 1), "", "lost", retryAdvice{})
+	retrying, err := s.failTask(context.Background(), first.ID, 1, s.releaseTask(first.ID, 1), "", "lost", nil, retryAdvice{})
 	check(t, err)
 	if !retrying {
 		t.Fatal("task was not retried")

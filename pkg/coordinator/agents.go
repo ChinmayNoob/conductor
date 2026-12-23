@@ -23,7 +23,7 @@ import (
 //
 // An agent step's run lives in agent_runs: its conversation, turn and
 // phase. Each turn is one model call (an llm task) and then the tool calls
-// the model asked for (one shell or mcp task each). With MCP servers, a run
+// the model asked for (one shell, mcp or sandbox task each). With MCP servers, a run
 // first asks them for their tools, and keeps the answer: its tools never
 // change under it. advanceAgent moves a run along
 // whenever one of its tasks finishes; it is idempotent and runs under the
@@ -47,6 +47,9 @@ type agentState struct {
 	Timeout    time.Duration      `json:"timeout"` // per model call
 	Labels     map[string]string  `json:"labels,omitempty"`
 	MCPTools   []mcpTool          `json:"mcp_tools,omitempty"` // what its MCP servers offer
+	// Workspace is the task whose files the next run_code call starts with:
+	// the last one that ended by itself. Empty before there is one.
+	Workspace string `json:"workspace,omitempty"`
 }
 
 // mcpTool is a tool of an MCP server, under the name the model knows.
@@ -112,6 +115,9 @@ func (s *Server) agentModelCall(ctx context.Context, tx *db.DB, wf *db.Workflow,
 			params = nil
 		}
 		tools = append(tools, llm.Tool{Name: t.Name, Description: t.Description, Parameters: params})
+	}
+	if st.Agent.RunCode != nil {
+		tools = append(tools, runCodeTool(st.Agent.RunCode))
 	}
 	for _, t := range st.MCPTools {
 		tools = append(tools, llm.Tool{Name: t.As, Description: t.Description, Parameters: t.Parameters})
@@ -197,8 +203,12 @@ func nameMCPTools(st *agentState, server int, tools []workflow.MCPTool) {
 }
 
 // agentToolCall creates the task for one tool call. The model's arguments
-// reach a command only through the environment.
-func agentToolCall(ctx context.Context, tx *db.DB, wf *db.Workflow, run *db.AgentRun, st *agentState, found *agentTool, call llm.ToolCall) error {
+// reach a command only through the environment. Workspace has the files for a
+// run_code call.
+func agentToolCall(ctx context.Context, tx *db.DB, wf *db.Workflow, run *db.AgentRun, st *agentState, found *agentTool, call llm.ToolCall, workspace string) error {
+	if found.sandbox != nil {
+		return agentRunCode(ctx, tx, wf, run, st, call, workspace)
+	}
 	if m := found.mcp; m != nil {
 		server := &st.Agent.MCP[m.Server]
 		var args map[string]any
@@ -401,13 +411,22 @@ func (s *Server) advanceAgent(ctx context.Context, runID uuid.UUID) {
 			if run.ToolCalls+len(reply.ToolCalls) > st.Agent.MaxToolCalls {
 				return end("FAILED", "", fmt.Sprintf("the agent would exceed max_tool_calls (%d)", st.Agent.MaxToolCalls))
 			}
+			sandboxed := false
 			for _, c := range reply.ToolCalls {
-				if tool := findTool(&st, c.Name); tool != nil {
-					if err := agentToolCall(ctx, tx, wf, run, &st, tool, c); err != nil {
-						return err
-					}
-					created = true
+				tool := taskTool(&st, c)
+				if tool == nil {
+					continue
 				}
+				// Programs share their files, so they run one after the
+				// other: acting creates the next one.
+				if tool.sandbox != nil && sandboxed {
+					continue
+				}
+				sandboxed = sandboxed || tool.sandbox != nil
+				if err := agentToolCall(ctx, tx, wf, run, &st, tool, c, st.Workspace); err != nil {
+					return err
+				}
+				created = true
 			}
 			run.ToolCalls += len(reply.ToolCalls)
 			run.Phase = db.AgentAct
@@ -425,26 +444,42 @@ func (s *Server) advanceAgent(ctx context.Context, runID uuid.UUID) {
 					byCall[t.ToolCallID] = t
 				}
 			}
+			workspace, programs := st.Workspace, make(map[string]*workflow.SandboxResult)
 			for _, c := range calls {
-				tool := findTool(&st, c.Name)
+				tool := taskTool(&st, c)
 				if tool == nil {
 					continue
 				}
 				t := byCall[c.ID]
-				if t == nil { // recreate (idempotent) after a crash mid-turn
+				if t == nil { // the next program, or one lost in a crash mid-turn
 					created = true
-					if err := agentToolCall(ctx, tx, wf, run, &st, tool, c); err != nil {
-						return err
-					}
-					return nil
+					return agentToolCall(ctx, tx, wf, run, &st, tool, c, workspace)
 				}
 				if !t.Status.Terminal() {
 					return nil // still acting
 				}
+				if tool.sandbox != nil {
+					ran, err := tx.GetSandboxRun(ctx, t.ID)
+					if err != nil {
+						return err
+					}
+					programs[c.ID] = readSandbox(ran)
+					workspace = workspaceAfter(workspace, t, programs[c.ID])
+				}
+			}
+			if workspace != st.Workspace {
+				st.Workspace = workspace
+				raw, err := json.Marshal(st)
+				if err != nil {
+					return err
+				}
+				if err := tx.SaveAgentSpec(ctx, run.ID, raw); err != nil {
+					return err
+				}
 			}
 			spans = toolSpans(wf, run, &st, calls, tasks)
 			for _, c := range calls {
-				msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: c.ID, Content: toolResult(&st, c, byCall[c.ID])})
+				msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: c.ID, Content: toolResult(&st, c, byCall[c.ID], programs[c.ID])})
 			}
 			if run.Turn >= st.Agent.MaxTurns {
 				return end("FAILED", "", fmt.Sprintf("the agent did not answer within max_turns (%d)", st.Agent.MaxTurns))
@@ -520,9 +555,18 @@ func cancelAgent(ctx context.Context, tx *db.DB, wf *db.Workflow, runID uuid.UUI
 
 // toolResult is what the model is told about one tool call. Tool output is
 // redacted: it is sent to the model provider.
-func toolResult(st *agentState, call llm.ToolCall, t *db.Task) string {
-	if findTool(st, call.Name) == nil {
+func toolResult(st *agentState, call llm.ToolCall, t *db.Task, program *workflow.SandboxResult) string {
+	tool := findTool(st, call.Name)
+	if tool == nil {
 		return fmt.Sprintf("error: there is no tool named %q", call.Name)
+	}
+	if tool.sandbox != nil {
+		if _, err := readCode(tool.sandbox, call.Arguments); err != nil {
+			return "error: " + err.Error()
+		}
+	}
+	if program != nil {
+		return text.Truncate(llm.Redact(runCodeResult(program, t.Output)), toolOutputLimit, "\n[output truncated]")
 	}
 	out := text.Truncate(llm.Redact(t.Output), toolOutputLimit, "\n[output truncated]")
 	switch t.Status {
@@ -535,20 +579,40 @@ func toolResult(st *agentState, call llm.ToolCall, t *db.Task) string {
 	}
 }
 
-// agentTool is a tool the model may call: a command, or an MCP server's.
+// agentTool is a tool the model may call: a command, an MCP server's, or the
+// sandbox for its own programs.
 type agentTool struct {
-	shell *workflow.AgentTool
-	mcp   *mcpTool
+	shell   *workflow.AgentTool
+	mcp     *mcpTool
+	sandbox *workflow.SandboxSpec
 }
 
 func (t *agentTool) description() string {
 	if t.mcp != nil {
 		return t.mcp.Description
 	}
+	if t.sandbox != nil {
+		return "runs a program in a sandbox"
+	}
 	return t.shell.Description
 }
 
+// taskTool returns the tool a call needs a task for, or nil if there is
+// nothing to run: the model then gets an answer right away.
+func taskTool(st *agentState, call llm.ToolCall) *agentTool {
+	tool := findTool(st, call.Name)
+	if tool != nil && tool.sandbox != nil {
+		if _, err := readCode(tool.sandbox, call.Arguments); err != nil {
+			return nil
+		}
+	}
+	return tool
+}
+
 func findTool(st *agentState, name string) *agentTool {
+	if st.Agent.RunCode != nil && name == workflow.RunCodeTool {
+		return &agentTool{sandbox: st.Agent.RunCode}
+	}
 	for i := range st.Agent.Tools {
 		if st.Agent.Tools[i].Name == name {
 			return &agentTool{shell: &st.Agent.Tools[i]}
